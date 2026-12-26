@@ -63,15 +63,15 @@ object WtaSpacing {
 }
 
 object WtaRadius {
-    val SmallBadge: Dp = 4.dp
+    val SmallBadge: Dp = 6.dp
     val Pill: Dp = 999.dp
-    val Card: Dp = 14.dp
-    val Button: Dp = 10.dp
-    val Control: Dp = 10.dp
-    val IconPlate: Dp = 10.dp
-    val Chip: Dp = 8.dp
-    val Badge: Dp = 6.dp
-    val Dialog: Dp = 20.dp
+    val Card: Dp = 18.dp
+    val Button: Dp = 14.dp
+    val Control: Dp = 14.dp
+    val IconPlate: Dp = 12.dp
+    val Chip: Dp = 10.dp
+    val Badge: Dp = 8.dp
+    val Dialog: Dp = 24.dp
 }
 
 object WtaSize {

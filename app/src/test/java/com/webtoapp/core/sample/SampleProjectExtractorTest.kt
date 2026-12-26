@@ -77,7 +77,7 @@ class SampleProjectExtractorTest {
     @Test
     fun `all sample pages include their own assets and locale`() = runBlocking {
         val settings = AppearanceStore(context)
-        settings.chooseColor(Palette.IVORY.name, reset = true)
+        settings.chooseColor(Palette.STUDIO.name, reset = true)
         settings.setTint(Tint.RICH)
         ThemeManager.getInstance(context).setDarkMode(ThemeManager.DarkModeSettings.LIGHT)
         val samples = listOf(
@@ -103,10 +103,10 @@ class SampleProjectExtractorTest {
                 val direction = if (language == "ar") "rtl" else "ltr"
                 assertThat(html).contains("""<html lang="$language" dir="$direction">""")
                 assertThat(html).contains("""data-project="$name"""")
-                assertThat(html).contains("--paper:#FFFFFF;")
+                assertThat(html).contains("--paper:#F4F6FC;")
                 assertThat(html).contains("button {\n  background: var(--container);")
                 assertThat(html).contains("color: var(--on-container);")
-                assertThat(html).contains("--primary:#484639;")
+                assertThat(html).contains("--primary:#EA580C;")
                 assertThat(html).contains("color-scheme:light;")
                 assertThat(html.substringAfter("</style>")).doesNotContainMatch("#[0-9a-fA-F]{6}\\b")
                 assertThat(html).doesNotContain("<script src=\"http")

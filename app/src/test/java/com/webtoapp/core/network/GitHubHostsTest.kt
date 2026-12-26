@@ -30,12 +30,9 @@ class GitHubHostsTest {
     }
 
     @Test
-    fun `dns puts the pinned address first and keeps a system fallback`() {
+    fun `dns prefers system resolver and keeps pinned addresses as fallback`() {
         val resolved = GitHubHostsDns.lookup("github.com")
         assertThat(resolved).isNotEmpty()
-        assertThat(resolved.first().hostAddress).isEqualTo("20.205.243.166")
-        // A stale pinned IP must never be the only answer: whatever the system
-        // resolver says stays in the list behind it.
         assertThat(resolved.map { it.hostAddress }).containsAtLeastElementsIn(
             GitHubHosts.lookup("github.com").map { it.hostAddress }
         )

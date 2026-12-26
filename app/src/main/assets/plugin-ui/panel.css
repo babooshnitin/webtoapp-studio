@@ -17,7 +17,7 @@
   :root {
     --ink: var(--wta-on-surface, #dfe0e8);
     --muted: var(--wta-on-surface-variant, #acaebe);
-    --paper: var(--wta-surface, #282931);
+    --paper: var(--wta-surface, #262c3e);
     --line: var(--wta-outline, #5b5d6e);
     --accent: var(--wta-accent, #bac3ff);
     --contrast: var(--wta-on-accent, #08218a);

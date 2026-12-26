@@ -1,0 +1,5 @@
+WebToApp Studio v4.2.0 (Made in India - Created by Nitin Sahni @thefitnesscodex)
+- Brand-new Studio UI with Cosmic Midnight-Navy dark theme, Studio Saffron-Indigo palette, and 4-tab navigation (Apps, Create, Toolbox, Studio)
+- Fixed in-app Update Checker and Version History with rate-limit-free releases.json manifest and CDN fallback
+- Fixed Local Build Environment and Runtime Dependencies downloads (PHP 8.4, Alpine musl 1.2.5-r12, Node.js, Python, Go)
+- Removed AI Agent completely and cleaned all third-party links

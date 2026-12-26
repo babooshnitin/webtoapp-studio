@@ -69,7 +69,7 @@ class DownloadBridgeCustomLocationTest {
         downloadJob = SupervisorJob()
         downloadScope = CoroutineScope(Dispatchers.IO + downloadJob)
         shadowOf(context.applicationContext as android.app.Application)
-            .grantPermissions("com.webtoapp.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
+            .grantPermissions("${context.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
     }
 
     @After

@@ -28,10 +28,12 @@ class UpdateRoutesTest {
     @get:Rule val folder = TemporaryFolder()
 
     private val mirror = "https://v6.gh-proxy.org/"
-    private val api = "https://api.github.com/repos/shiaho777/web-to-app/releases"
-    private val apk = "https://github.com/shiaho777/web-to-app/releases/download/v3.0.0/web-to-app-3.0.0.apk"
-    private val release = """{"tag_name":"v3.0.0","assets":[{"name":"app.apk","browser_download_url":"$apk"}]}"""
-    private val current = UpdateChecker.Version(2, 0, 0)
+    private val api = "https://api.github.com/repos/babooshnitin/webtoapp-studio/releases"
+    private val manifestRaw = "https://raw.githubusercontent.com/babooshnitin/webtoapp-studio/main/releases.json"
+    private val manifestCdn = "https://cdn.jsdelivr.net/gh/babooshnitin/webtoapp-studio@main/releases.json"
+    private val apk = "https://github.com/babooshnitin/webtoapp-studio/releases/download/v4.2.0/WebToApp-Studio-v4.2.0-NitinSahni.apk"
+    private val release = """{"tag_name":"v4.2.0","assets":[{"name":"app.apk","browser_download_url":"$apk"}]}"""
+    private val current = UpdateChecker.Version(4, 0, 0)
     private val digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 
     @Test
@@ -46,16 +48,23 @@ class UpdateRoutesTest {
     }
 
     @Test
-    fun `invalid responses and untrusted asset URLs retry only through the mirror`() = runBlocking<Unit> {
+    fun `invalid responses and untrusted asset URLs fall back through manifest raw CDN and mirror`() = runBlocking<Unit> {
         for (bad in listOf("<html>blocked</html>", """{"message":"rate limited"}""", release.replace(apk, "https://other.example/$apk"))) {
             val calls = mutableListOf<String>()
             val result = UpdateChecker.fetchLatestRelease(current) {
                 calls += it
-                if (calls.size == 1) bad else release
+                if (calls.size == 1) bad else "[$release]"
             }
-            assertThat(calls).containsExactly("$api/latest", "$mirror$api/latest").inOrder()
+            assertThat(calls).containsExactly("$api/latest", manifestRaw).inOrder()
             assertThat(result).isInstanceOf(UpdateChecker.Result.UpdateAvailable::class.java)
         }
+        val allFallbackCalls = mutableListOf<String>()
+        val fallbackResult = UpdateChecker.fetchLatestRelease(current) {
+            allFallbackCalls += it
+            if (allFallbackCalls.size < 4) """{"message":"rate limited"}""" else release
+        }
+        assertThat(allFallbackCalls).containsExactly("$api/latest", manifestRaw, manifestCdn, "$mirror$api/latest").inOrder()
+        assertThat(fallbackResult).isInstanceOf(UpdateChecker.Result.UpdateAvailable::class.java)
     }
 
     @Test
@@ -64,9 +73,9 @@ class UpdateRoutesTest {
         val history = UpdateChecker.fetchReleaseHistory {
             calls += it
             if (calls.size == 1) throw IOException("timeout")
-            """[{"tag_name":"v2.0.0","body":"notes"},$release]"""
+            """[{"tag_name":"v4.0.0","body":"notes"},$release]"""
         }
-        assertThat(calls).containsExactly("$api?per_page=100", "$mirror$api?per_page=100").inOrder()
+        assertThat(calls).containsExactly("$api?per_page=100", manifestRaw).inOrder()
         assertThat(history.first().downloadUrl).isEqualTo(apk)
         assertThat(history.last().downloadUrl).isNull()
     }

@@ -1,0 +1,30 @@
+[
+  {
+    "tag_name": "v4.2.0",
+    "name": "WebToApp Studio v4.2.0",
+    "published_at": "2026-12-26T09:10:00Z",
+    "body": "WebToApp Studio v4.2.0 — Made in India ♥️ by Nitin Sahni (@thefitnesscodex)\n\n- Brand-new 4-tab Studio UI (Apps, Create, Toolbox, Studio) with Cosmic Midnight Navy & Studio Saffron-Indigo theme\n- Fixed in-app Check for Updates and Version History with rate-limit-free manifest + GitHub Releases + verified SHA-256 APK downloads\n- Verified Local Build Environment & self-hosted PHP 8.4 / Alpine musl 1.2.5-r12 runtimes\n- AI Agent completely removed\n- Shell template synced to v4.2.0",
+    "assets": [
+      {
+        "name": "WebToApp-Studio-v4.2.0-NitinSahni.apk",
+        "size": 35755646,
+        "digest": "sha256:7d662a20486c6d9c93f0a9b20c54bf12e0f71358412530c447eed29454ccef20",
+        "browser_download_url": "https://raw.githubusercontent.com/babooshnitin/webtoapp-studio/runtimes/WebToApp-Studio-v4.2.0-NitinSahni.apk"
+      }
+    ]
+  },
+  {
+    "tag_name": "v4.1.0",
+    "name": "WebToApp Studio v4.1.0",
+    "published_at": "2026-12-26T07:59:00Z",
+    "body": "- Fixed Local Build Environment DNS, connect timeout, and Alpine musl 404\n- Removed AI Agent feature\n- Added Made in India ♥️ and @thefitnesscodex integration\n- Removed all upstream links and migrated to babooshnitin/webtoapp-studio",
+    "assets": []
+  },
+  {
+    "tag_name": "v4.0.0",
+    "name": "WebToApp Studio v4.0.0",
+    "published_at": "2026-12-26T07:18:00Z",
+    "body": "- Initial standalone WebToApp Studio build created by Nitin Sahni (@thefitnesscodex)\n- All 12 app types and local runtimes enabled by default",
+    "assets": []
+  }
+]

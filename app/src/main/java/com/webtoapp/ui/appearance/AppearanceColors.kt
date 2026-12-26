@@ -14,14 +14,14 @@ import com.webtoapp.ui.theme.AppThemes
 internal enum class Tint { SOFT, STANDARD, RICH }
 
 internal enum class Palette(val pale: Color, val deep: Color) {
-    IVORY(Color(0xFFECEDE7), Color(0xFF484639)),
-    BLUE(Color(0xFFE3ECFF), Color(0xFF12357F)),
-    MINT(Color(0xFFDCF3E5), Color(0xFF19543E)),
-    BLUSH(Color(0xFFFFE3EC), Color(0xFF802F50)),
-    LAVENDER(Color(0xFFEBE5F6), Color(0xFF554071));
+    STUDIO(Color(0xFFFFE4D1), Color(0xFFEA580C)),
+    BLUE(Color(0xFFE3ECFF), Color(0xFF3730A3)),
+    MINT(Color(0xFFDCF3E5), Color(0xFF065F46)),
+    BLUSH(Color(0xFFFFE3EC), Color(0xFF9D174D)),
+    LAVENDER(Color(0xFFEBE5F6), Color(0xFF6D28D9));
 
     val title: String get() = when (this) {
-        IVORY -> Strings.paletteIvory
+        STUDIO -> "Studio Saffron"
         BLUE -> Strings.colorLightBlue
         MINT -> Strings.paletteMint
         BLUSH -> Strings.paletteBlush
@@ -29,7 +29,7 @@ internal enum class Palette(val pale: Color, val deep: Color) {
     }
 
     companion object {
-        val Fallback = BLUE
+        val Fallback = STUDIO
     }
 }
 
@@ -37,7 +37,8 @@ internal val supportsSystemColors: Boolean
     get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
 internal fun resolvePaletteKey(saved: String?): String = when {
-    saved == null || saved == AppAccent.DYNAMIC.name ->
+    saved == null -> Palette.Fallback.name
+    saved == AppAccent.DYNAMIC.name ->
         if (supportsSystemColors) AppAccent.DYNAMIC.name else Palette.Fallback.name
     Palette.entries.any { it.name == saved } || AppAccent.entries.any { it.name == saved } || saved.parseSeed() != null -> saved
     else -> Palette.Fallback.name
@@ -65,12 +66,56 @@ internal fun Context.appearanceColors(key: String, tint: Tint): AppearanceColors
     if (accent == AppAccent.DYNAMIC && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         return (SystemPaletteUpdates.current ?: SystemPalette.read(this)).balanced(tint)
     }
+    if (preset == Palette.STUDIO) {
+        return studioSignatureColors(tint)
+    }
     val tones = when {
         preset != null -> Tones(preset.pale, preset.deep)
         accent != null -> accent.swatchPrimary.tones()
         else -> requireNotNull(resolved.parseSeed()).tones()
     }
     return balancedColors(tones, accent?.swatchSecondary?.tones() ?: tones, tint)
+}
+
+private fun studioSignatureColors(tint: Tint): AppearanceColors {
+    val lightBase = AppThemes.Default.lightColors
+    val darkBase = AppThemes.Default.darkColors
+    val lightScheme = lightBase.withSurfaces(false, tint, Color(0xFFFFFFFF), Color(0xFFFFEDD5)).copy(
+        primary = Color(0xFFEA580C),
+        onPrimary = Color.White,
+        primaryContainer = Color(0xFFFFE4CC),
+        onPrimaryContainer = Color(0xFF7C2D12),
+        inversePrimary = Color(0xFFFB923C),
+        secondary = Color(0xFF4338CA),
+        onSecondary = Color.White,
+        secondaryContainer = Color(0xFFE0E7FF),
+        onSecondaryContainer = Color(0xFF1E1B4B),
+        tertiary = Color(0xFF059669),
+        onTertiary = Color.White,
+        tertiaryContainer = Color(0xFFD1FAE5),
+        onTertiaryContainer = Color(0xFF064E3B)
+    )
+    val darkScheme = darkBase.withSurfaces(true, tint, Color(0xFF11192E), Color(0xFF2B2236)).copy(
+        primary = Color(0xFFFF8A3D),
+        onPrimary = Color(0xFF1A0D04),
+        primaryContainer = Color(0xFF3E2212),
+        onPrimaryContainer = Color(0xFFFFDEC2),
+        inversePrimary = Color(0xFFEA580C),
+        secondary = Color(0xFF818CF8),
+        onSecondary = Color(0xFF101336),
+        secondaryContainer = Color(0xFF232B54),
+        onSecondaryContainer = Color(0xFFE0E7FF),
+        tertiary = Color(0xFF34D399),
+        onTertiary = Color(0xFF052E22),
+        tertiaryContainer = Color(0xFF11382B),
+        onTertiaryContainer = Color(0xFFD1FAE5)
+    )
+    return AppearanceColors(
+        light = lightScheme,
+        dark = darkScheme,
+        lightAction = Color(0xFFFFD8B5),
+        darkAction = Color(0xFF4A2714)
+    )
 }
 
 internal fun SystemPalette.balanced(tint: Tint): AppearanceColors =
@@ -99,9 +144,9 @@ private fun balancedColors(tones: Tones, supporting: Tones, tint: Tint): Appeara
         val tertiary = if (dark) supporting.pale else supporting.deep
         val tertiaryContainer = if (dark) supporting.deep else supporting.pale
         val card = when {
-            dark -> Color(0xFF292B2F)
-            blue -> Color(0xFFF0F4FA)
-            else -> tones.pale.over(Color(0xFFF8F8F8), .36f)
+            dark -> Color(0xFF11192E)
+            blue -> Color(0xFFFFFFFF)
+            else -> tones.pale.over(Color(0xFFFFFFFF), .22f)
         }
         return base.withSurfaces(dark, tint, card, container).copy(
             primary = primary, onPrimary = if (dark) tones.deep else tones.pale,
@@ -117,18 +162,18 @@ private fun balancedColors(tones: Tones, supporting: Tones, tint: Tint): Appeara
 private fun Color.over(base: Color, opacity: Float) = copy(alpha = opacity).compositeOver(base)
 
 private fun ColorScheme.withSurfaces(dark: Boolean, tint: Tint, card: Color, tone: Color): ColorScheme {
-    val bg = if (dark) Color(0xFF191919) else Color.White
-    val ink = if (dark) Color(0xFFF2F2F4) else Color(0xFF15161A)
-    val muted = if (dark) Color(0xFFCCD0D9) else Color(0xFF444955)
+    val bg = if (dark) Color(0xFF070B16) else Color(0xFFF4F6FC)
+    val ink = if (dark) Color(0xFFF3F6FC) else Color(0xFF0F172A)
+    val muted = if (dark) Color(0xFFA7B6D6) else Color(0xFF3B4861)
     fun layer(color: Color) = when (tint) {
         Tint.SOFT -> bg.over(color, .30f)
         Tint.STANDARD -> color
-        Tint.RICH -> tone.over(color, .18f)
+        Tint.RICH -> tone.over(color, .14f)
     }
     val panel = layer(card)
-    val inset = layer(if (dark) Color(0xFF25272A) else Color(0xFFF6F8FC))
-    val high = layer(if (dark) Color(0xFF32353B) else Color(0xFFE8EDF4))
-    val highest = layer(if (dark) Color(0xFF3C4047) else Color(0xFFDDE4EE))
+    val inset = layer(if (dark) Color(0xFF0D1426) else Color(0xFFEEF2FB))
+    val high = layer(if (dark) Color(0xFF18233E) else Color(0xFFE4EAF8))
+    val highest = layer(if (dark) Color(0xFF212F52) else Color(0xFFD9E2F5))
     return copy(
         background = bg, onBackground = ink,
         surface = panel, onSurface = ink, onSurfaceVariant = muted,
@@ -140,10 +185,10 @@ private fun ColorScheme.withSurfaces(dark: Boolean, tint: Tint, card: Color, ton
         surfaceContainer = panel,
         surfaceContainerHigh = high,
         surfaceContainerHighest = highest,
-        secondary = muted, onSecondary = if (dark) Color(0xFF15161A) else Color.White,
+        secondary = muted, onSecondary = if (dark) Color(0xFF0F172A) else Color.White,
         secondaryContainer = high, onSecondaryContainer = ink,
-        outlineVariant = if (dark) Color(0xFF66738B) else Color(0xFF97A5BA),
-        outline = if (dark) Color(0xFF929BAA) else Color(0xFF727D90)
+        outlineVariant = if (dark) Color(0xFF2B3B63) else Color(0xFFD0D9EC),
+        outline = if (dark) Color(0xFF4D608C) else Color(0xFF8B99B8)
     )
 }
 

@@ -2,21 +2,21 @@ Categories:
   - Development
   - Internet
 License: Unlicense
-AuthorName: shiaho
-WebSite: https://shiaho777.github.io/web-to-app/
-SourceCode: https://github.com/shiaho777/web-to-app
-IssueTracker: https://github.com/shiaho777/web-to-app/issues
-Changelog: https://github.com/shiaho777/web-to-app/releases
+AuthorName: Nitin Sahni
+WebSite: https://github.com/babooshnitin/webtoapp-studio
+SourceCode: https://github.com/babooshnitin/webtoapp-studio
+IssueTracker: https://github.com/babooshnitin/webtoapp-studio/issues
+Changelog: https://github.com/babooshnitin/webtoapp-studio/releases
 
-AutoName: WebToApp
+AutoName: WebToApp Studio
 
 RepoType: git
-Repo: https://github.com/shiaho777/web-to-app.git
+Repo: https://github.com/babooshnitin/webtoapp-studio.git
 
 Builds:
-  - versionName: "3.1.6"
-    versionCode: 98
-    commit: v3.1.6
+  - versionName: "4.2.0"
+    versionCode: 102
+    commit: v4.2.0
     subdir: app
     gradle:
       - standard
@@ -55,5 +55,5 @@ MaintainerNotes: |-
 AutoUpdateMode: Version
 UpdateCheckMode: Tags ^v[0-9.]+$
 UpdateCheckData: app/build.gradle.kts|versionCode = (\d+)|.|versionName = "([^"]+)"
-CurrentVersion: "3.1.6"
-CurrentVersionCode: 98
+CurrentVersion: "4.2.0"
+CurrentVersionCode: 102

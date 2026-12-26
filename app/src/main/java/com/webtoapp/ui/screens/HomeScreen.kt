@@ -233,8 +233,10 @@ fun HomeScreen(
         searchScope = SearchScope.ALL
         searchQuery = ""
     }
+    var selectedTab by rememberSaveable { mutableStateOf(StudioTab.APPS) }
     BackHandler(enabled = isSearchActive, onBack = closeSearch)
     BackHandler(enabled = selecting && !isSearchActive) { selection = null }
+    BackHandler(enabled = selectedTab != StudioTab.APPS && !isSearchActive && !selecting) { selectedTab = StudioTab.APPS }
 
     var showSortMenu by rememberSaveable { mutableStateOf(false) }
     var showCategories by rememberSaveable { mutableStateOf(false) }
@@ -313,7 +315,7 @@ fun HomeScreen(
         .advancedFeaturesFlow
         .collectAsStateWithLifecycle()
 
-    val toolGroups = if (showToolbox || isSearchActive) listOf(
+    val toolGroups = if (showToolbox || isSearchActive || selectedTab == StudioTab.WORKSHOP) listOf(
         Strings.homeAppsPublishing to listOf(
             HomeTool(Strings.pluginsManageTitle, Icons.Rounded.Extension, onOpenPlugins),
             HomeTool(Strings.menuAppModifier, Icons.Rounded.AppShortcut, onOpenAppModifier),
@@ -355,7 +357,7 @@ fun HomeScreen(
     }
 
     WtaScreen(
-        title = Strings.myApps,
+        title = if (selectedTab == StudioTab.APPS) "WebToApp Studio" else selectedTab.label(),
         titleContent = {
             HomeToolbar(
                 searching = isSearchActive,
@@ -384,50 +386,52 @@ fun HomeScreen(
                     }
                 )
 
-                IconButton(
-                    enabled = !isSearchActive && listDrag.id == null,
-                    shapes = IconButtonDefaults.shapes(),
-                    onClick = {
-                        val next = if ((pendingMode ?: savedMode) == ThemeManager.HomeViewMode.LIST) {
-                            ThemeManager.HomeViewMode.GRID
-                        } else {
-                            ThemeManager.HomeViewMode.LIST
-                        }
-                        if (apps.isNotEmpty() && next != homeViewMode) {
-                            val listIndex = listState.firstVisibleItemIndex.coerceAtMost(apps.lastIndex)
-                            val gridIndex = gridState.firstVisibleItemIndex.coerceAtMost(apps.lastIndex)
-                            val gridItems = gridState.layoutInfo.visibleItemsInfo
-                            val firstRow = gridItems.firstOrNull { it.index == gridIndex }?.row
-                            val aligned = listIndex == gridIndex || firstRow != null &&
-                                gridItems.any { it.index == listIndex && it.row == firstRow }
-                            if (!aligned) {
-                                if (next == ThemeManager.HomeViewMode.GRID) gridState.requestScrollToItem(listIndex)
-                                else listState.requestScrollToItem(gridIndex)
+                if (selectedTab == StudioTab.APPS) {
+                    IconButton(
+                        enabled = !isSearchActive && listDrag.id == null,
+                        shapes = IconButtonDefaults.shapes(),
+                        onClick = {
+                            val next = if ((pendingMode ?: savedMode) == ThemeManager.HomeViewMode.LIST) {
+                                ThemeManager.HomeViewMode.GRID
+                            } else {
+                                ThemeManager.HomeViewMode.LIST
                             }
+                            if (apps.isNotEmpty() && next != homeViewMode) {
+                                val listIndex = listState.firstVisibleItemIndex.coerceAtMost(apps.lastIndex)
+                                val gridIndex = gridState.firstVisibleItemIndex.coerceAtMost(apps.lastIndex)
+                                val gridItems = gridState.layoutInfo.visibleItemsInfo
+                                val firstRow = gridItems.firstOrNull { it.index == gridIndex }?.row
+                                val aligned = listIndex == gridIndex || firstRow != null &&
+                                    gridItems.any { it.index == listIndex && it.row == firstRow }
+                                if (!aligned) {
+                                    if (next == ThemeManager.HomeViewMode.GRID) gridState.requestScrollToItem(listIndex)
+                                    else listState.requestScrollToItem(gridIndex)
+                                }
+                            }
+                            pendingMode = next
+                        },
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Crossfade(
+                            targetState = homeViewMode,
+                            animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+                            label = "homeViewModeIcon"
+                        ) { mode ->
+                            Icon(
+                                imageVector = if (mode == ThemeManager.HomeViewMode.GRID) {
+                                    Icons.AutoMirrored.Outlined.ViewList
+                                } else {
+                                    Icons.Outlined.GridView
+                                },
+                                contentDescription = if (mode == ThemeManager.HomeViewMode.GRID) {
+                                    Strings.homeViewList
+                                } else {
+                                    Strings.homeViewGrid
+                                },
+                                modifier = Modifier.size(22.dp),
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
                         }
-                        pendingMode = next
-                    },
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Crossfade(
-                        targetState = homeViewMode,
-                        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
-                        label = "homeViewModeIcon"
-                    ) { mode ->
-                        Icon(
-                            imageVector = if (mode == ThemeManager.HomeViewMode.GRID) {
-                                Icons.AutoMirrored.Outlined.ViewList
-                            } else {
-                                Icons.Outlined.GridView
-                            },
-                            contentDescription = if (mode == ThemeManager.HomeViewMode.GRID) {
-                                Strings.homeViewList
-                            } else {
-                                Strings.homeViewGrid
-                            },
-                            modifier = Modifier.size(22.dp),
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
                     }
                 }
 
@@ -456,22 +460,15 @@ fun HomeScreen(
         },
         snackbarHostState = snackbarHostState,
         bottomBar = {
-            if (summaries.isNotEmpty() && !selecting && !isSearchActive) {
-                HomeLibraryBar(
-                    sort = appListSort,
-                    filtered = filter.active,
-                    scrolled = scrolled,
-                    enabled = listDrag.id == null,
-                    onTop = scrollTop,
-                    onSort = { showSortMenu = true },
-                    onFilter = { showFilters = true },
-                    onSelect = toggleSelection,
-                    onCreate = { showFabMenu = true }
+            if (!selecting && !isSearchActive) {
+                StudioBottomNavBar(
+                    selected = selectedTab,
+                    onSelect = { selectedTab = it }
                 )
             }
         },
         floatingActionButton = {
-            val visible = library?.isEmpty() == true && !selecting && !isSearchActive
+            val visible = selectedTab == StudioTab.APPS && !selecting && !isSearchActive
             val motion = MaterialTheme.motionScheme
             val createAppLabel = Strings.createApp
             AnimatedVisibility(
@@ -516,12 +513,40 @@ fun HomeScreen(
                 if (searchScope != SearchScope.APPS) return@Column
             }
 
+            if (!isSearchActive && !selecting && selectedTab != StudioTab.APPS) {
+                when (selectedTab) {
+                    StudioTab.CREATE -> StudioCreateTab(
+                        advanced = advancedFeatures,
+                        onSelect = ::create,
+                        onOpenRuntimes = onOpenRuntimeDeps
+                    )
+                    StudioTab.WORKSHOP -> StudioWorkshopTab(
+                        toolGroups = toolGroups,
+                        onOpenLocalEnv = onOpenLinuxEnvironment,
+                        onOpenRuntimes = onOpenRuntimeDeps
+                    )
+                    StudioTab.STUDIO -> StudioProfileTab(
+                        projectCount = summaries.size,
+                        onOpenAppearance = onOpenSettings,
+                        onOpenAbout = onOpenAbout,
+                        onOpenBackup = onOpenBackup,
+                        onOpenFileManager = onOpenFileManager
+                    )
+                    StudioTab.APPS -> Unit
+                }
+                return@Column
+            }
+
             if (!isSearchActive && !selecting) {
                 StudioBrandBanner(
                     projectCount = summaries.size,
-                    onCreateApp = { showFabMenu = true },
+                    onCreateApp = { selectedTab = StudioTab.CREATE },
                     onOpenLocalEnv = onOpenLinuxEnvironment,
                     onOpenInstagram = { context.openInstagramProfile() }
+                )
+                StudioQuickCreateStrip(
+                    advanced = advancedFeatures,
+                    onSelect = ::create
                 )
             }
 
@@ -548,7 +573,7 @@ fun HomeScreen(
                             contentDescription = Strings.selectCategory
                         )
                     }
-                    if (isSearchActive || selecting) {
+                    if (summaries.isNotEmpty() || isSearchActive || selecting) {
                         WtaIconButton(
                             onClick = {
                                 keyboard?.hide()
@@ -557,6 +582,17 @@ fun HomeScreen(
                             icon = Icons.AutoMirrored.Outlined.Sort,
                             contentDescription = Strings.appListSort
                         )
+                        if (!isSearchActive) {
+                            WtaIconButton(
+                                onClick = {
+                                    keyboard?.hide()
+                                    showFilters = true
+                                },
+                                icon = Icons.Outlined.FilterList,
+                                contentDescription = Strings.projectFilters,
+                                tonal = filter.active
+                            )
+                        }
                         WtaIconButton(
                             onClick = toggleSelection,
                             icon = if (selecting) Icons.Outlined.Close else Icons.Outlined.Checklist,
@@ -862,7 +898,12 @@ fun HomeScreen(
                             LazyVerticalGrid(
                                 columns = GridCells.Adaptive(minSize = 150.dp),
                                 state = gridState,
-                                contentPadding = PaddingValues(horizontal = WtaSpacing.ScreenHorizontal, vertical = WtaSpacing.Small),
+                                contentPadding = PaddingValues(
+                                    start = WtaSpacing.ScreenHorizontal,
+                                    end = WtaSpacing.ScreenHorizontal,
+                                    top = WtaSpacing.Small,
+                                    bottom = HomeCreateButtonBottomSpace
+                                ),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.fillMaxSize()
@@ -888,7 +929,12 @@ fun HomeScreen(
                             LazyColumn(
                                 state = listState,
                                 userScrollEnabled = listDrag.id == null,
-                                contentPadding = PaddingValues(horizontal = WtaSpacing.ScreenHorizontal, vertical = WtaSpacing.Small),
+                                contentPadding = PaddingValues(
+                                    start = WtaSpacing.ScreenHorizontal,
+                                    end = WtaSpacing.ScreenHorizontal,
+                                    top = WtaSpacing.Small,
+                                    bottom = HomeCreateButtonBottomSpace
+                                ),
                                 verticalArrangement = Arrangement.spacedBy(WtaSpacing.Small)
                             ) {
                                 itemsIndexed(

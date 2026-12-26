@@ -82,7 +82,7 @@ class LegacySamplePageTest {
         assertThat(server.readText()).isEqualTo(edited)
         server.writeText(original)
         val appearance = AppearanceStore(context)
-        appearance.chooseColor(Palette.IVORY.name, reset = true)
+        appearance.chooseColor(Palette.STUDIO.name, reset = true)
         SampleColors.refresh(context, root)
         val migrated = server.readText()
         assertThat(migrated).contains("webtoapp-sample-v6")

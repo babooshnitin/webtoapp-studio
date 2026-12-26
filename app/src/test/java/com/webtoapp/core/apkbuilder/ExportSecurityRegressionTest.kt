@@ -47,7 +47,7 @@ class ExportSecurityRegressionTest {
         val light = LauncherMonogram.from("首页", colors.light, null)
         val dark = LauncherMonogram.from("首页", colors.dark, null)
         assertThat(light.background).isEqualTo(0xFFEBE5F6.toInt())
-        assertThat(light.foreground).isEqualTo(0xFF554071.toInt())
+        assertThat(light.foreground).isEqualTo(0xFF6D28D9.toInt())
         assertThat(dark.background).isEqualTo(light.foreground)
         assertThat(dark.foreground).isEqualTo(light.background)
 

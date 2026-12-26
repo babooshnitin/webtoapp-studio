@@ -110,34 +110,30 @@ private data class WtaCardSpec(
 private fun resolveTone(tone: WtaCardTone): WtaCardSpec {
     val colors = MaterialTheme.colorScheme
     val isDark = LocalIsDarkTheme.current
-    val hairline = if (isDark) {
-        Color.White.copy(alpha = 0.08f)
-    } else {
-        Color.Black.copy(alpha = 0.06f)
-    }
+    val hairline = colors.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.72f)
     return when (tone) {
         WtaCardTone.Surface -> WtaCardSpec(
             container = colors.surface,
             content = colors.onSurface,
-            border = if (LocalTonalCards.current) null else BorderStroke(1.dp, hairline),
+            border = BorderStroke(1.dp, hairline),
             elevation = WtaElevation.Level0
         )
         WtaCardTone.Elevated -> WtaCardSpec(
-            container = colors.surfaceContainer,
+            container = colors.surfaceContainerHigh,
             content = colors.onSurface,
-            border = null,
-            elevation = WtaElevation.Level1
+            border = BorderStroke(1.dp, colors.primary.copy(alpha = if (isDark) 0.28f else 0.20f)),
+            elevation = WtaElevation.Level2
         )
         WtaCardTone.Highlighted -> WtaCardSpec(
             container = colors.primaryContainer,
             content = colors.onPrimaryContainer,
-            border = null,
+            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)),
             elevation = WtaElevation.Level0
         )
         WtaCardTone.Critical -> WtaCardSpec(
             container = colors.errorContainer,
             content = colors.onErrorContainer,
-            border = null,
+            border = BorderStroke(1.dp, colors.error.copy(alpha = 0.35f)),
             elevation = WtaElevation.Level0
         )
     }

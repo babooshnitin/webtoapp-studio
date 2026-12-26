@@ -58,7 +58,7 @@ class AppearancePaletteTest {
             assertThat(labels).containsExactlyElementsIn(expected).inOrder()
             val selected = options.single { it.config.getOrNull(SemanticsProperties.Selected) == true }
             assertThat(selected.config[SemanticsProperties.Text].single().text).isEqualTo(
-                if (Build.VERSION.SDK_INT >= 31) Strings.accentDynamic else Strings.colorLightBlue
+                Palette.STUDIO.title
             )
             assertThat(selected.config[SemanticsProperties.Role]).isEqualTo(Role.RadioButton)
             assertThat(options.takeLast(2).map { it.config[SemanticsProperties.Role] })

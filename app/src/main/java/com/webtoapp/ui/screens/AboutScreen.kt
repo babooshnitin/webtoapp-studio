@@ -662,10 +662,19 @@ private fun AboutHeaderCard(
     val copied = versionCopiedToast()
     val copyLabel = Strings.aboutCopyVersion
     val author = aboutAuthorByLine()
+    val isDark = LocalIsDarkTheme.current
+    val heroBrush = remember(isDark) {
+        Brush.horizontalGradient(
+            colors = if (isDark) com.webtoapp.ui.theme.InstagramColors.StudioHeroDark
+            else com.webtoapp.ui.theme.InstagramColors.StudioHeroLight
+        )
+    }
     WtaSettingCard {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(WtaSpacing.Large),
-            verticalArrangement = Arrangement.spacedBy(WtaSpacing.Medium)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(heroBrush)
+                .padding(WtaSpacing.Large)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -674,19 +683,20 @@ private fun AboutHeaderCard(
                 Image(
                     painter = painterResource(R.drawable.about_avatar),
                     contentDescription = null,
-                    modifier = Modifier.size(62.dp).clip(MaterialTheme.shapes.large),
+                    modifier = Modifier.size(66.dp).clip(MaterialTheme.shapes.large),
                     contentScale = ContentScale.Crop
                 )
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("WebToApp Studio", style = MaterialTheme.typography.titleLargeEmphasized)
-                    Text(
-                        "v$versionName ($versionCode)  ·  $CreatorMadeInIndia",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.primary
+                    WtaBadge(
+                        text = "$CreatorMadeInIndia · v$versionName",
+                        compact = true,
+                        containerColor = colors.primaryContainer,
+                        contentColor = colors.onPrimaryContainer
                     )
                     Text(
                         "$author  ·  $CreatorInstagramHandle",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelMedium,
                         color = colors.onSurfaceVariant
                     )
                 }
@@ -700,6 +710,11 @@ private fun AboutHeaderCard(
                     }
                 )
             }
+        }
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(WtaSpacing.Large),
+            verticalArrangement = Arrangement.spacedBy(WtaSpacing.Medium)
+        ) {
             if (LocalShowDescriptions.current) {
                 Text(
                     Strings.aboutAppDescription,

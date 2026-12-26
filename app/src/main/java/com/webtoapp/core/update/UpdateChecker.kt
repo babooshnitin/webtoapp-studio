@@ -33,8 +33,8 @@ object UpdateChecker {
 
     private val releaseClient by lazy {
         NetworkModule.customClient {
-            callTimeout(6, TimeUnit.SECONDS)
-            followRedirects(false)
+            callTimeout(15, TimeUnit.SECONDS)
+            followRedirects(true)
         }
     }
 
@@ -118,7 +118,14 @@ object UpdateChecker {
 
     internal suspend fun fetchLatestRelease(current: Version, get: (String) -> String): Result =
         UpdateRoutes.latest.fetch { url, _ ->
-            val release = JSONObject(get(url))
+            val raw = get(url).trim()
+            val release = if (raw.startsWith("[")) {
+                val list = JSONArray(raw)
+                require(list.length() > 0) { "Empty release manifest" }
+                list.getJSONObject(0)
+            } else {
+                JSONObject(raw)
+            }
             val tag = release.optString("tag_name").ifBlank { release.optString("name") }
             val latest = requireNotNull(Version.parse(tag)) { "Cannot parse release tag: $tag" }
             if (latest <= current) return@fetch Result.UpToDate(current.toString())

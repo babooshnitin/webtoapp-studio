@@ -47,20 +47,20 @@ class PythonDependencyManagerTest {
                 "https://mirror.nju.edu.cn/github-release/astral-sh/python-build-standalone$asset"
             ).inOrder()
             assertThat(urls.last()).isEqualTo("https://github.com/astral-sh/python-build-standalone/releases/download$asset")
-            assertThat(PythonDependencyManager.pythonArchiveUrls(abi, preferChinaMirror = false))
-                .containsExactly(urls.last())
+            assertThat(PythonDependencyManager.pythonArchiveUrls(abi, preferChinaMirror = false).first())
+                .isEqualTo(urls.last())
         }
     }
 
     @Test
-    fun `musl download uses an archive mirror and the same pinned package on both sources`() {
+    fun `musl download uses an archive mirror and the same pinned package on all sources`() {
         val cn = PythonDependencyManager.muslLinkerUrls("arm64-v8a", preferChinaMirror = true)
-        assertThat(cn).containsExactly(
-            "https://repo.huaweicloud.com/alpine/v3.21/main/aarch64/musl-1.2.5-r11.apk",
-            "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/musl-1.2.5-r11.apk"
-        ).inOrder()
+        val archive = "https://repo.huaweicloud.com/alpine/v3.21/main/aarch64/musl-1.2.5-r12.apk"
+        val upstream = "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/musl-1.2.5-r12.apk"
+        val selfHosted = "https://raw.githubusercontent.com/babooshnitin/webtoapp-studio/runtimes/musl-1.2.5-r12-aarch64.apk"
+        assertThat(cn).containsExactly(archive, upstream, selfHosted).inOrder()
         assertThat(PythonDependencyManager.muslLinkerUrls("arm64-v8a", preferChinaMirror = false))
-            .containsExactlyElementsIn(cn.reversed()).inOrder()
+            .containsExactly(upstream, selfHosted, archive).inOrder()
         assertThat(PythonDependencyManager.muslLinkerUrls("armeabi-v7a", preferChinaMirror = true)).isEmpty()
     }
 

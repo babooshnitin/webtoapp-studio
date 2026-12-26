@@ -48,9 +48,9 @@ class GitHubMirrorTest {
     @Test
     fun `api and raw hosts expand like release assets do`() {
         listOf(
-            "https://api.github.com/repos/shiaho777/web-to-app/releases/latest",
-            "https://raw.githubusercontent.com/shiaho777/web-to-app/main/modules/registry.json",
-            "https://github.com/shiaho777/web-to-app/releases/download/v1/a.apk"
+            "https://api.github.com/repos/babooshnitin/webtoapp-studio/releases/latest",
+            "https://raw.githubusercontent.com/babooshnitin/webtoapp-studio/main/modules/registry.json",
+            "https://github.com/babooshnitin/webtoapp-studio/releases/download/v1/a.apk"
         ).forEach { url ->
             val urls = GitHubMirror.proxiedCnGitHubHost(url)
             assertThat(urls).hasSize(GitHubMirror.CN_PROXIES.size + 1)
@@ -60,18 +60,22 @@ class GitHubMirrorTest {
 
     @Test
     fun `cdn hosts are not treated as github hosts`() {
-        val url = "https://cdn.jsdelivr.net/gh/shiaho777/web-to-app@main/modules/registry.json"
+        val url = "https://cdn.jsdelivr.net/gh/babooshnitin/webtoapp-studio@main/modules/registry.json"
         assertThat(GitHubMirror.proxiedCnGitHubHost(url)).containsExactly(url)
     }
 
     @Test
-    fun `npmTarballUrls prefers npmmirror only in cn region`() {
+    fun `npmTarballUrls prefers npmmirror in cn region and falls back globally`() {
         val url = "https://registry.npmjs.org/npm/-/npm-10.9.0.tgz"
+        val mirrored = "https://registry.npmmirror.com/npm/-/npm-10.9.0.tgz"
         assertThat(GitHubMirror.npmTarballUrls(url, cn = true)).containsExactly(
-            "https://registry.npmmirror.com/npm/-/npm-10.9.0.tgz",
+            mirrored,
             url
         ).inOrder()
-        assertThat(GitHubMirror.npmTarballUrls(url, cn = false)).containsExactly(url)
+        assertThat(GitHubMirror.npmTarballUrls(url, cn = false)).containsExactly(
+            url,
+            mirrored
+        ).inOrder()
     }
 
     @Test

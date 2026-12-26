@@ -129,7 +129,7 @@ class ApkBuildInputsTest {
 
     private suspend fun checkWeatherExports(source: String, marker: String) {
         val appearance = AppearanceStore(context)
-        appearance.chooseColor(Palette.IVORY.name, reset = true)
+        appearance.chooseColor(Palette.STUDIO.name, reset = true)
         ThemeManager.getInstance(context).setDarkMode(ThemeManager.DarkModeSettings.LIGHT)
         val root = File(context.filesDir, "html_projects/weather").apply { mkdirs() }
         val index = File(root, "index.html").apply { writeText(source) }
@@ -151,8 +151,8 @@ class ApkBuildInputsTest {
                 assertThat(page).contains(marker)
             }
         }
-        export("484639")
+        export("EA580C")
         appearance.chooseColor(Palette.BLUSH.name)
-        export("802F50")
+        export("9D174D")
     }
 }

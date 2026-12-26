@@ -40,7 +40,7 @@ internal data class Appearance(
 
 internal class AppearanceStore(private val context: Context) {
     private val storage = context.themeDataStore
-    private val palette = stringPreferencesKey("appearance_palette")
+    private val palette = stringPreferencesKey("appearance_palette_v2")
     private val tint = stringPreferencesKey("appearance_tint")
     private val custom = stringPreferencesKey("custom_color")
     private val font = stringPreferencesKey("ui_font")
@@ -49,9 +49,8 @@ internal class AppearanceStore(private val context: Context) {
     private val folder = File(context.filesDir, "ui_fonts")
 
     val settings = storage.data.map { prefs ->
-        val legacy = prefs[ThemeManager.KEY_ACCENT]?.takeIf { value -> AppAccent.entries.any { it.name == value } }
-        val key = resolvePaletteKey(prefs[palette] ?: legacy)
-        val strength = Tint.entries.find { it.name == prefs[tint] } ?: Tint.STANDARD
+        val key = resolvePaletteKey(prefs[palette])
+        val strength = Tint.entries.find { it.name == prefs[tint] } ?: Tint.RICH
         Appearance(
             key, strength, prefs[custom] ?: Palette.entries.find { it.name == key }?.pale?.hex() ?: Palette.Fallback.pale.hex(),
             UiFont.entries.find { it.name == prefs[font] } ?: UiFont.MISANS,
@@ -70,14 +69,13 @@ internal class AppearanceStore(private val context: Context) {
 
     suspend fun chooseColor(key: String, reset: Boolean = false) {
         storage.edit { prefs ->
+            prefs[palette] = key
             if (AppAccent.entries.any { it.name == key }) {
-                prefs.remove(palette)
                 prefs[ThemeManager.KEY_ACCENT] = key
-            } else {
-                prefs[palette] = key
-                if (key.parseSeed() != null) prefs[custom] = key
+            } else if (key.parseSeed() != null) {
+                prefs[custom] = key
             }
-            if (reset) prefs[tint] = Tint.STANDARD.name
+            if (reset) prefs[tint] = Tint.RICH.name
         }
     }
 

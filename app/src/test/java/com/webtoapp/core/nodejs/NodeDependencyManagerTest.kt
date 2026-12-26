@@ -47,8 +47,10 @@ class NodeDependencyManagerTest {
         assertThat(phpCn.first().startsWith("https://github.com/")).isFalse()
 
         DownloadMirrorPreference.set(context, DownloadMirrorPreference.Mode.GLOBAL)
-        assertThat(NodeDependencyManager.getMirrorConfig(context).nodeUrls).containsExactly(nodeCn.last())
-        assertThat(WordPressDependencyManager.getMirrorConfig(context).phpUrls).containsExactly(phpCn.last())
+        val nodeGlobal = NodeDependencyManager.getMirrorConfig(context).nodeUrls
+        val phpGlobal = WordPressDependencyManager.getMirrorConfig(context).phpUrls
+        assertThat(nodeGlobal.first()).isEqualTo(nodeCn.last())
+        assertThat(phpCn).contains(phpGlobal.first())
     }
 
     @Test

@@ -34,7 +34,7 @@ class GlobalSearchTest {
     fun restore() = Strings.setLanguage(previous)
 
     private fun entries(advanced: Boolean = false) =
-        searchCatalog(advanced, listOf(Strings.menuBrowserKernel, Strings.menuAiSettings), emptyList(), emptyList())
+        searchCatalog(advanced, listOf(Strings.menuBrowserKernel, Strings.menuHostsAdBlock), emptyList(), emptyList())
 
     private fun target(title: String) = entries().mapNotNull { it.target as? SearchTarget.Editor }
         .first { it.setting.title == title }.setting
@@ -105,7 +105,7 @@ class GlobalSearchTest {
         assertThat(limited.find("Python").map { it.target }).doesNotContain(server)
         assertThat(advanced.find("flask").map { it.target }).contains(server)
         assertThat(limited.find("GeckoView").map { it.target }).contains(SearchTarget.Tool(Strings.menuBrowserKernel))
-        assertThat(limited.find("API key").map { it.target }).contains(SearchTarget.Tool(Strings.menuAiSettings))
+        assertThat(limited.find("hosts").map { it.target }).contains(SearchTarget.Tool(Strings.menuHostsAdBlock))
         for (language in AppLanguage.entries) {
             Strings.setLanguage(language)
             val catalog = entries()

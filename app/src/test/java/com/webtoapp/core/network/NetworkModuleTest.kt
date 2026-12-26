@@ -47,7 +47,7 @@ class NetworkModuleTest {
     @Test
     fun `downloadClient has extended timeouts`() {
         val client = NetworkModule.downloadClient
-        assertThat(client.connectTimeoutMillis).isEqualTo(TimeUnit.SECONDS.toMillis(60).toInt())
+        assertThat(client.connectTimeoutMillis).isEqualTo(TimeUnit.SECONDS.toMillis(20).toInt())
         assertThat(client.readTimeoutMillis).isEqualTo(TimeUnit.SECONDS.toMillis(120).toInt())
     }
 
