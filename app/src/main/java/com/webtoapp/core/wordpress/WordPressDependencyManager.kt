@@ -31,10 +31,12 @@ object WordPressDependencyManager {
 
     const val SQLITE_PLUGIN_VERSION = "2.2.23"
 
-    const val PHP_RUNTIME_RELEASE = "runtimes-v1"
+    const val PHP_RUNTIME_RELEASE = "runtimes"
 
     private const val PHP_GITHUB_URL =
-        "https://github.com/babooshnitin/webtoapp-studio/releases/download/$PHP_RUNTIME_RELEASE/PHP-$PHP_VERSION-Android-arm64-WebToApp.tar.gz"
+        "https://raw.githubusercontent.com/babooshnitin/webtoapp-studio/runtimes/PHP-$PHP_VERSION-Android-arm64-WebToApp.tar.gz"
+    private const val PHP_JSDELIVR_URL =
+        "https://cdn.jsdelivr.net/gh/babooshnitin/webtoapp-studio@runtimes/PHP-$PHP_VERSION-Android-arm64-WebToApp.tar.gz"
 
     const val PHP_TARBALL_SHA256 =
         "e40a0210b9443d60c8755a769b5a85e693d6b01a7e528a79dcd979253675fb3a"
@@ -68,7 +70,7 @@ object WordPressDependencyManager {
     )
 
     private fun buildCnMirror(): MirrorConfig = MirrorConfig(
-        phpUrls = com.webtoapp.core.network.GitHubMirror.dependencyReleaseUrls(PHP_GITHUB_URL),
+        phpUrls = (listOf(PHP_JSDELIVR_URL) + com.webtoapp.core.network.GitHubMirror.proxiedCnGitHubHost(PHP_GITHUB_URL)).distinct(),
         wordpressUrls = listOf(
             "https://cn.wordpress.org/wordpress-${WORDPRESS_VERSION}-zh_CN.tar.gz",
             "https://cn.wordpress.org/latest-zh_CN.tar.gz",
@@ -82,7 +84,7 @@ object WordPressDependencyManager {
     )
 
     private val GLOBAL_MIRROR = MirrorConfig(
-        phpUrls = (listOf(PHP_GITHUB_URL) + com.webtoapp.core.network.GitHubMirror.dependencyReleaseUrls(PHP_GITHUB_URL)).distinct(),
+        phpUrls = (listOf(PHP_GITHUB_URL, PHP_JSDELIVR_URL) + com.webtoapp.core.network.GitHubMirror.proxiedCnGitHubHost(PHP_GITHUB_URL)).distinct(),
         wordpressUrls = listOf(
             "https://wordpress.org/wordpress-${WORDPRESS_VERSION}.tar.gz",
             "https://wordpress.org/latest.tar.gz"

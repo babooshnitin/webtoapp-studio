@@ -61,7 +61,7 @@ object PythonDependencyManager {
     private const val MUSL_VERSION = "1.2.5-r12"
     private const val MUSL_ALPINE_BRANCH = "v3.21"
     private const val OWN_RUNTIME_RELEASE_BASE =
-        "https://github.com/babooshnitin/webtoapp-studio/releases/download/runtimes-v1"
+        "https://raw.githubusercontent.com/babooshnitin/webtoapp-studio/runtimes"
 
     private val PY_TRIPLE_BY_ABI = mapOf(
         "arm64-v8a"   to "aarch64-unknown-linux-musl",
