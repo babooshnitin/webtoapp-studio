@@ -1,0 +1,151 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="../../plugin-ui/panel.css">
+<style>
+input[type='search']::-webkit-search-cancel-button {
+  display: none;
+}
+.sub {
+  min-height: 24px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+</style>
+<script type="hcj/page">
+;(function () {
+  'use strict'
+
+  let query = '',
+    state = {}
+  function publish() {
+    hcj.panel.send({
+      lang: hcj.lang,
+      query,
+      busy: state.doneCounting === false,
+      index: state.displayIndex,
+      total: state.numberOfMatches,
+      found: state.found,
+      unsupported: state.unsupported
+    })
+  }
+  window.__wtaFindInPageNativeUpdate = (next) => {
+    if (next.query === query) {
+      state = next
+      publish()
+    }
+  }
+  hcj.panel.onMessage(({ cmd, arg }) => {
+    if (cmd === 'refresh') return publish()
+    const next = String(arg || '')
+      .trim()
+      .slice(0, 200)
+    const step = query === next && (cmd === 'next' || cmd === 'prev')
+    query = next
+    const method = !query ? 'clearFindInPage' : step ? 'findNextInPage' : 'findInPage'
+    try {
+      if (window.NativeBridge && typeof NativeBridge[method] === 'function') {
+        const result = JSON.parse(
+          !query ? NativeBridge.clearFindInPage() : NativeBridge[method](step ? cmd === 'next' : query)
+        )
+        if (result.supported) {
+          state = result
+          publish()
+          return
+        }
+      }
+    } catch (e) {
+      console.warn(e)
+    }
+    if (!query || !step) window.getSelection()?.removeAllRanges()
+    state =
+      typeof window.find === 'function'
+        ? { found: !!query && window.find(query, false, cmd === 'prev', true, false, false, false) }
+        : { unsupported: true }
+    publish()
+  })
+})()
+</script>
+</head>
+<body>
+<main></main>
+<div id="notice" role="status"></div>
+<script src="../../plugin-ui/panel.js"></script>
+<script>
+let input, status, previous, next, delay
+connect(
+  {
+    prev: '上一个|Previous|السابق|Anterior|Anterior|Précédent|Zurück|Назад|前へ|이전',
+    next: '下一个|Next|التالي|Próximo|Siguiente|Suivant|Weiter|Далее|次へ|다음',
+    unavailable:
+      '当前内核不支持查找|Search unavailable|البحث غير متاح|Busca indisponível|Búsqueda no disponible|Recherche indisponible|Suche nicht verfügbar|Поиск недоступен|検索できません|검색 불가',
+    found:
+      '已定位|Match selected|تم التحديد|Selecionado|Seleccionado|Résultat sélectionné|Treffer ausgewählt|Совпадение выделено|選択しました|선택됨'
+  },
+  (m) => {
+    if (!input) {
+      input = field(t('search'), 'search')
+      input.value = m.query
+      input.maxLength = 200
+      const run = (cmd) => {
+        clearTimeout(delay)
+        send(cmd, input.value)
+      }
+      input.oninput = (e) => {
+        clearTimeout(delay)
+        if (!e.isComposing) delay = setTimeout(() => run('search'), 220)
+      }
+      input.onkeydown = (e) => {
+        if (e.key === 'Enter' && !e.isComposing) {
+          e.preventDefault()
+          run(e.shiftKey ? 'prev' : 'next')
+        }
+        if (e.key === 'Escape') {
+          input.value = ''
+          run('clear')
+        }
+      }
+      status = el('div', 'sub')
+      status.setAttribute('role', 'status')
+      previous = btn(t('prev'), () => run('prev'), '', 'up')
+      next = btn(t('next'), () => run('next'), 'primary', 'down')
+      root.append(
+        box(
+          'inline',
+          input,
+          btn(
+            t('clear'),
+            () => {
+              input.value = ''
+              run('clear')
+              input.focus()
+            },
+            'icon',
+            'clear'
+          )
+        ),
+        status,
+        box('tools', previous, next)
+      )
+      input.focus()
+    }
+    if (input.value.trim() !== m.query) return
+    status.textContent = !m.query
+      ? ''
+      : m.busy
+      ? '…'
+      : m.unsupported
+      ? t('unavailable')
+      : m.total
+      ? m.index + ' / ' + m.total
+      : m.found
+      ? t('found')
+      : t('empty')
+    previous.disabled = next.disabled = !m.query || m.busy || (!m.total && !m.found)
+  }
+)
+</script>
+</body>
+</html>

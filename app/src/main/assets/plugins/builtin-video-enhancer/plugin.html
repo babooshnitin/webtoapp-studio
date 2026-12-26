@@ -1,0 +1,341 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="../../plugin-ui/panel.css">
+<style>
+.time {
+  font-variant-numeric: tabular-nums;
+  direction: ltr;
+}
+.hero input {
+  direction: ltr;
+  min-height: 30px;
+}
+.transport,
+.rates {
+  display: grid;
+  gap: 6px;
+  direction: ltr;
+  grid-template-columns: 1fr 54px 1fr;
+}
+.transport button {
+  border-radius: 28px;
+  min-height: 54px;
+  width: 100%;
+}
+.rates {
+  grid-template-columns: repeat(4, 1fr);
+}
+.rates button {
+  padding: 8px 0;
+  font-variant-numeric: tabular-nums;
+}
+</style>
+<script type="hcj/page">
+;(function () {
+  'use strict'
+
+  if (window.__wtaVideoEvents) window.__wtaVideoEvents.abort()
+  const events = new AbortController()
+  window.__wtaVideoEvents = events
+  let selected = null
+  const isYouTube = /(^|\.)(youtube\.com|youtu\.be)$/.test(location.hostname)
+  const YT_KEY = 'wta_venh_yt'
+  const yt = { adSkip: true, autoQuality: true, bgPlay: true, sponsor: false }
+  if (isYouTube) {
+    try {
+      Object.assign(yt, JSON.parse(localStorage.getItem(YT_KEY)))
+    } catch (e) {
+      console.warn(e)
+    }
+  }
+  function videos() {
+    return Array.from(document.querySelectorAll('video'))
+  }
+  function current(list) {
+    if (list.includes(selected)) return selected
+    return (
+      list.find((v) => !v.paused && !v.ended) ||
+      list.reduce(
+        (a, b) => (!a || a.clientWidth * a.clientHeight < b.clientWidth * b.clientHeight ? b : a),
+        null
+      )
+    )
+  }
+  function publish() {
+    const list = videos(),
+      v = current(list)
+    hcj.panel.send({
+      lang: hcj.lang,
+      yt: isYouTube ? yt : null,
+      choices: list.map(
+        (item) =>
+          item.title ||
+          item.getAttribute('aria-label') ||
+          (item.videoWidth ? item.videoWidth + ' × ' + item.videoHeight : '')
+      ),
+      index: list.indexOf(v),
+      video: v
+        ? {
+            rate: v.playbackRate,
+            paused: v.paused,
+            time: v.currentTime,
+            duration: v.duration,
+            muted: v.muted,
+            loop: v.loop,
+            pip: document.pictureInPictureElement === v,
+            canPip: !!(
+              document.pictureInPictureEnabled &&
+              v.requestPictureInPicture &&
+              !v.disablePictureInPicture
+            )
+          }
+        : null
+    })
+  }
+  let segments = [],
+    videoId = '',
+    qualityAttempts = 0
+  function sponsor() {
+    segments = []
+    const id =
+      new URL(location.href).searchParams.get('v') ||
+      location.pathname.match(/^\/(?:shorts\/)?([\w-]{11})/)?.[1]
+    videoId = id
+    if (!yt.sponsor || !id) return
+    const url =
+      'https://sponsor.ajay.app/api/skipSegments?videoID=' +
+      encodeURIComponent(id) +
+      '&categories=["sponsor","intro","outro","selfpromo"]'
+    fetch(url)
+      .then((r) => (r.ok ? r.json() : []))
+      .then((items) => {
+        if (id === videoId && yt.sponsor)
+          segments = items
+            .map((item) => item.segment)
+            .filter((pair) => Array.isArray(pair) && pair.length === 2 && pair.every(Number.isFinite))
+      })
+      .catch((e) => console.warn(e))
+  }
+  function useHighestQuality() {
+    const player = document.getElementById('movie_player')
+    if (!player) return
+    const levels = player.getAvailableQualityLevels?.()
+    if (levels?.length && player.setPlaybackQualityRange) {
+      player.setPlaybackQualityRange(levels[0], levels[0])
+      qualityAttempts = 3
+      return
+    }
+    const button = player.querySelector('.ytp-settings-button')
+    if (!button || button.getAttribute('aria-expanded') === 'true') return
+    button.click()
+    const item = Array.from(player.querySelectorAll('.ytp-menuitem')).find((node) =>
+      /quality|画质|畫質|品質|qualit|calidad|qualidade|качество|جودة|품질/i.test(node.textContent)
+    )
+    if (item) item.click()
+    const best = item && player.querySelector('.ytp-quality-menu .ytp-menuitem')
+    if (best) {
+      best.click()
+      qualityAttempts = 3
+    } else if (button.getAttribute('aria-expanded') === 'true') button.click()
+  }
+  if (isYouTube) {
+    let lastCheck = 0
+    document.addEventListener(
+      'timeupdate',
+      (e) => {
+        const v = e.target
+        if (v.tagName !== 'VIDEO' || v.paused || performance.now() - lastCheck < 600) return
+        lastCheck = performance.now()
+        if (yt.adSkip)
+          document
+            .querySelector('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, [id^="skip-button"]')
+            ?.click()
+        if (yt.autoQuality && qualityAttempts < 3) {
+          qualityAttempts++
+          useHighestQuality()
+        }
+        if (yt.sponsor) {
+          const match = segments.find(
+            ([start, end]) => v.currentTime >= start && v.currentTime < end - 0.3
+          )
+          if (match) v.currentTime = match[1]
+        }
+      },
+      { capture: true, signal: events.signal }
+    )
+    document.addEventListener(
+      'pause',
+      (e) => {
+        if (yt.bgPlay && document.hidden && e.target.tagName === 'VIDEO' && !e.target.ended)
+          e.target.play().catch((e) => console.warn(e))
+      },
+      { capture: true, signal: events.signal }
+    )
+    hcj.on('navigate', () => {
+      qualityAttempts = 0
+      selected = null
+      sponsor()
+    })
+    sponsor()
+  }
+  hcj.panel.onMessage(async ({ cmd, arg }) => {
+    try {
+      const list = videos(),
+        v = current(list)
+      if (cmd === 'choose') selected = list[arg]
+      else if (
+        cmd === 'youtube' &&
+        isYouTube &&
+        ['adSkip', 'autoQuality', 'bgPlay', 'sponsor'].includes(arg)
+      ) {
+        yt[arg] = !yt[arg]
+        if (arg === 'sponsor') sponsor()
+        if (arg === 'autoQuality') qualityAttempts = 0
+        localStorage.setItem(YT_KEY, JSON.stringify(yt))
+      } else if (v) {
+        if (cmd === 'play') {
+          if (v.paused) await v.play()
+          else v.pause()
+        }
+        if (cmd === 'rate' && Number.isFinite(arg)) v.playbackRate = Math.max(0.25, Math.min(3, arg))
+        if (cmd === 'loop') v.loop = !v.loop
+        if (cmd === 'mute') v.muted = !v.muted
+        if (cmd === 'position' && Number.isFinite(v.duration) && Number.isFinite(arg))
+          v.currentTime = Math.max(0, Math.min(arg, v.duration))
+        if (cmd === 'seek' && Number.isFinite(arg))
+          v.currentTime = Math.max(0, Math.min(v.duration || Infinity, v.currentTime + arg))
+        if (cmd === 'pip') {
+          if (document.pictureInPictureElement === v) await document.exitPictureInPicture()
+          else await v.requestPictureInPicture()
+        }
+      }
+    } catch (e) {
+      hcj.panel.send({ notice: 'failed' })
+    }
+    publish()
+  })
+})()
+</script>
+</head>
+<body>
+<main></main>
+<div id="notice" role="status"></div>
+<script src="../../plugin-ui/panel.js"></script>
+<script>
+let tick, lastState
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) send('refresh')
+})
+function clock(s) {
+  return Number.isFinite(s)
+    ? Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0')
+    : '—'
+}
+connect(
+  {
+    none: '未检测到视频|No video detected|لم يتم العثور على فيديو|Nenhum vídeo|Sin vídeo|Aucune vidéo|Kein Video|Видео не найдено|動画がありません|동영상 없음',
+    play: '播放|Play|تشغيل|Reproduzir|Reproducir|Lire|Abspielen|Воспроизвести|再生|재생',
+    pause: '暂停|Pause|إيقاف مؤقت|Pausar|Pausar|Pause|Pause|Пауза|一時停止|일시 정지',
+    speed:
+      '播放速度|Playback speed|السرعة|Velocidade|Velocidad|Vitesse|Tempo|Скорость|再生速度|재생 속도',
+    loop: '循环播放|Loop|تكرار|Repetir|Repetir|Boucle|Wiederholen|Повтор|ループ|반복',
+    mute: '静音|Mute|كتم|Silenciar|Silenciar|Couper le son|Stumm|Без звука|ミュート|음소거',
+    pip: '画中画|Picture in picture|صورة داخل صورة|Imagem em imagem|Imagen en imagen|Image dans l’image|Bild im Bild|Картинка в картинке|ピクチャーインピクチャー|화면 속 화면',
+    adSkip:
+      '自动跳过可跳过的广告|Skip available ads|تخطي الإعلانات المتاحة|Pular anúncios disponíveis|Saltar anuncios omitibles|Ignorer les annonces désactivables|Überspringbare Werbung überspringen|Пропускать доступную рекламу|スキップ可能な広告をスキップ|건너뛸 수 있는 광고 건너뛰기',
+    autoQuality:
+      '优先最高画质|Prefer highest quality|أعلى جودة|Qualidade máxima|Calidad máxima|Qualité maximale|Beste Qualität|Высокое качество|最高画質を優先|최고 화질 우선',
+    bgPlay:
+      '后台播放|Background playback|تشغيل في الخلفية|Segundo plano|Segundo plano|Lecture en arrière-plan|Hintergrundwiedergabe|Фоновое воспроизведение|バックグラウンド再生|백그라운드 재생',
+    sponsor:
+      '跳过赞助片段|Skip sponsor segments|تخطي الرعاية|Pular patrocínios|Saltar patrocinios|Ignorer les sponsors|Sponsoren überspringen|Пропускать спонсоров|提供部分をスキップ|스폰서 구간 건너뛰기'
+  },
+  (m) => {
+    const refresh = btn(t('refresh'), () => send('refresh'), 'icon', 'refresh')
+    const v = m.video
+    clearTimeout(tick)
+    tick = setTimeout(
+      () => {
+        if (!document.hidden) send('refresh')
+      },
+      v && !v.paused ? 1000 : 3000
+    )
+    const signature = JSON.stringify(m, (k, val) => (k === 'time' ? null : val))
+    const position = () => clock(v.time) + ' / ' + clock(v.duration)
+    if (signature === lastState) {
+      if (v) {
+        root.querySelector('.time').textContent = position()
+        const slider = root.querySelector('input[type=range]')
+        if (slider && !slider.matches(':active,:focus')) slider.value = v.time
+      }
+      return
+    }
+    lastState = signature
+    root.replaceChildren()
+    if (!v) root.append(box('empty', icon('video'), el('b', '', t('none')), refresh))
+    else {
+      const source = el('select')
+      source.setAttribute('aria-label', t('video'))
+      m.choices.forEach((name, i) =>
+        source.add(new Option(t('video') + ' ' + (i + 1) + (name ? ' · ' + name : ''), i))
+      )
+      source.selectedIndex = m.index
+      source.onchange = () => send('choose', source.selectedIndex)
+      const info = box('row', el('b', 'grow time', position()), refresh)
+      const action = v.paused ? 'play' : 'pause'
+      const controls = box(
+        'transport',
+        btn('−10 s', () => send('seek', -10)),
+        btn(t(action), () => send('play'), 'primary icon', action),
+        btn('+10 s', () => send('seek', 10))
+      )
+      const hero = box('hero', info, controls)
+      if (Number.isFinite(v.duration) && v.duration > 0) {
+        const slider = field(t('video'), 'range')
+        Object.assign(slider, { min: 0, max: v.duration, step: 0.1, value: v.time })
+        slider.oninput = () => {
+          info.firstChild.textContent = clock(Number(slider.value)) + ' / ' + clock(v.duration)
+        }
+        slider.onchange = () => {
+          send('position', Number(slider.value))
+          slider.blur()
+        }
+        hero.insertBefore(slider, controls)
+      }
+      if (m.choices.length > 1) hero.prepend(source)
+      const rates = box('rates')
+      for (const rate of [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3]) {
+        const button = btn(rate + '×', () => send('rate', rate))
+        button.setAttribute('aria-pressed', rate === v.rate)
+        rates.append(button)
+      }
+      const pip = toggle(t('pip'), v.pip, () => send('pip'))
+      pip.disabled = !v.canPip && !v.pip
+      root.append(
+        hero,
+        heading(t('speed') + ' · ' + v.rate + '×'),
+        rates,
+        box(
+          'group',
+          toggle(t('loop'), v.loop, () => send('loop')),
+          toggle(t('mute'), v.muted, () => send('mute')),
+          pip
+        )
+      )
+    }
+    if (m.yt) {
+      const rows = box('group')
+      for (const key of ['adSkip', 'autoQuality', 'bgPlay', 'sponsor'])
+        rows.append(
+          toggle(t(key), m.yt[key], () => send('youtube', key), key === 'sponsor' ? 'SponsorBlock' : '')
+        )
+      root.append(heading('YouTube'), rows)
+    }
+  }
+)
+</script>
+</body>
+</html>

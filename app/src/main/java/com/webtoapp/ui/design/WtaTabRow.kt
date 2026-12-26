@@ -1,0 +1,97 @@
+package com.webtoapp.ui.design
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+
+data class WtaTab(
+    val label: String,
+    val count: Int? = null
+)
+
+@Composable
+internal fun WtaTabRow(
+    tabs: List<WtaTab>,
+    pagerState: PagerState,
+    modifier: Modifier = Modifier
+) {
+    var requestedPage by remember(pagerState) { mutableStateOf<Int?>(null) }
+    val animated = progressMotionEnabled()
+    val spec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
+    LaunchedEffect(pagerState, requestedPage) {
+        val index = requestedPage ?: return@LaunchedEffect
+        try {
+            if (animated) pagerState.animateScrollToPage(index, animationSpec = spec)
+            else pagerState.scrollToPage(index)
+        } finally {
+            if (requestedPage == index) requestedPage = null
+        }
+    }
+    WtaTabRow(
+        tabs = tabs,
+        selectedIndex = requestedPage ?: pagerState.currentPage,
+        onTabSelected = { requestedPage = it },
+        indicatorPosition = if (requestedPage == null) {
+            { pagerState.currentPage + pagerState.currentPageOffsetFraction }
+        } else null,
+        modifier = modifier
+    )
+}
+
+@Composable
+fun WtaTabRow(
+    tabs: List<WtaTab>,
+    selectedIndex: Int,
+    onTabSelected: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    indicatorPosition: (() -> Float)? = null
+) {
+    if (tabs.isEmpty()) return
+    val colors = MaterialTheme.colorScheme
+    val motion = MaterialTheme.motionScheme
+    WtaSelectionStrip(
+        count = tabs.size,
+        selectedIndex = selectedIndex,
+        onSelect = onTabSelected,
+        modifier = modifier,
+        role = Role.Tab,
+        pagerPosition = indicatorPosition
+    ) { index, selected ->
+        val tab = tabs[index]
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+            Text(
+                tab.label, modifier = Modifier.weight(1f, fill = false),
+                maxLines = 2, textAlign = TextAlign.Center, overflow = TextOverflow.Ellipsis
+            )
+            if (tab.count != null && tab.count > 0) {
+                val badge by animateColorAsState(
+                    if (selected) colors.onPrimaryContainer.copy(alpha = .10f) else colors.surfaceContainerHigh,
+                    motion.fastEffectsSpec(), label = "tabBadge"
+                )
+                Spacer(Modifier.width(6.dp))
+                WtaBadge(
+                    text = tab.count.toString(), compact = true,
+                    containerColor = badge, contentColor = LocalContentColor.current
+                )
+            }
+        }
+    }
+}

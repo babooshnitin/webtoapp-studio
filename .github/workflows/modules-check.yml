@@ -1,0 +1,39 @@
+name: Module Market Check
+
+on:
+  pull_request:
+    paths:
+      - 'modules/**'
+      - 'scripts/modules/**'
+      - '.github/workflows/modules-check.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'modules/**'
+      - 'scripts/modules/**'
+      - '.github/workflows/modules-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: modules-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate-modules:
+    name: Validate modules/
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Download code
+        uses: actions/checkout@v6
+
+      - name: Use system Python 3
+        run: python3 --version
+
+      - name: Run module market validator
+        run: python3 scripts/modules/validate_modules.py

@@ -1,0 +1,103 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="../../plugin-ui/panel.css">
+<script type="hcj/page">
+;(function () {
+  'use strict'
+
+  const copy = (copyValue) => hcj.panel.send({ copyValue })
+  const style = document.getElementById('wta-copy-style') || document.createElement('style')
+  style.id = 'wta-copy-style'
+  let unlocked = style.isConnected
+  style.textContent = '*{user-select:text!important;-webkit-user-select:text!important}'
+  const allow =
+    window.__wtaAllowCopy || (window.__wtaAllowCopy = (event) => event.stopImmediatePropagation())
+  function update() {
+    const max = Math.max(0, document.scrollingElement.scrollHeight - innerHeight)
+    hcj.panel.send({
+      lang: hcj.lang,
+      unlocked,
+      percent: max ? Math.round((100 * Math.min(max, Math.max(0, scrollY))) / max) : 0
+    })
+  }
+  hcj.panel.onMessage(({ cmd, arg }) => {
+    if (cmd === 'unlock') {
+      unlocked = !unlocked
+      if (unlocked) document.documentElement.append(style)
+      else style.remove()
+      for (const type of ['copy', 'cut', 'paste', 'selectstart', 'contextmenu']) {
+        if (unlocked) window.addEventListener(type, allow, true)
+        else window.removeEventListener(type, allow, true)
+      }
+    } else if (cmd === 'text') return copy(document.body.innerText)
+    else if (cmd === 'html') return copy(document.documentElement.outerHTML)
+    else if (cmd === 'link') return copy(location.href)
+    else if (cmd === 'title') return copy(document.title)
+    else if (cmd === 'scroll' && Number.isFinite(arg)) {
+      const max = document.scrollingElement.scrollHeight - innerHeight
+      window.scrollTo({
+        top: Math.max(0, (max * arg) / 100),
+        behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'
+      })
+      hcj.panel.close()
+      return
+    }
+    update()
+  })
+})()
+</script>
+</head>
+<body>
+<main></main>
+<div id="notice" role="status"></div>
+<script src="../../plugin-ui/panel.js"></script>
+<script>
+connect(
+  {
+    unlock:
+      '解除复制限制|Unlock copying|السماح بالنسخ|Liberar cópia|Permitir copiar|Autoriser la copie|Kopieren erlauben|Разрешить копирование|コピー制限を解除|복사 허용',
+    text: '页面文本|Page text|نص الصفحة|Texto|Texto|Texte|Seitentext|Текст|本文|본문',
+    title: '页面标题|Page title|عنوان الصفحة|Título|Título|Titre|Seitentitel|Заголовок|タイトル|제목',
+    link: '网页链接|Page link|رابط الصفحة|Link|Enlace|Lien|Seitenlink|Ссылка|リンク|링크',
+    scroll:
+      '阅读位置|Reading position|موضع القراءة|Posição de leitura|Posición de lectura|Position de lecture|Leseposition|Позиция чтения|読書位置|읽기 위치',
+    top: '顶部|Top|الأعلى|Topo|Inicio|Haut|Anfang|Начало|先頭|맨 위',
+    bottom: '底部|Bottom|الأسفل|Fim|Final|Bas|Ende|Конец|末尾|맨 아래'
+  },
+  (m) => {
+    const grid = box('grid')
+    for (const key of ['text', 'html', 'title', 'link'])
+      grid.append(
+        btn(key === 'html' ? 'HTML' : t(key), () => requestCopy(key), 'tile', key === 'title' ? 'copy' : key)
+      )
+    const input = field(t('scroll'), 'range')
+    input.value = m.percent
+    const value = el('b', '', m.percent + '%')
+    input.oninput = () => (value.textContent = input.value + '%')
+    input.onchange = () => send('scroll', Number(input.value))
+    root.replaceChildren(
+      box(
+        'group',
+        toggle(t('unlock'), m.unlocked, () => send('unlock'))
+      ),
+      heading(t('copy')),
+      grid,
+      box(
+        'hero',
+        box('row', el('span', 'grow', t('scroll')), value),
+        input,
+        box(
+          'tools',
+          btn(t('top'), () => send('scroll', 0), '', 'top'),
+          btn(t('bottom'), () => send('scroll', 100), '', 'bottom')
+        )
+      )
+    )
+  }
+)
+</script>
+</body>
+</html>

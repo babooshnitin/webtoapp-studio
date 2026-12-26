@@ -1,0 +1,4630 @@
+package com.webtoapp.core.webview
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.Dialog
+import android.util.Base64
+import com.webtoapp.core.i18n.Strings
+import com.webtoapp.core.logging.AppLogger
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.security.KeyChain
+import android.view.ViewGroup
+import android.webkit.*
+import androidx.annotation.RequiresApi
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
+import com.webtoapp.core.adblock.AdBlocker
+import com.webtoapp.core.crypto.SecureAssetLoader
+import com.webtoapp.data.model.NewWindowBehavior
+import com.webtoapp.data.model.ScriptRunTime
+import com.webtoapp.data.model.UserAgentMode
+import com.webtoapp.data.model.WebViewConfig
+import com.webtoapp.core.engine.GeckoViewEngine
+import com.webtoapp.core.engine.ProxyConfig
+import com.webtoapp.util.isAllowedUrlScheme
+import com.webtoapp.util.isNetworkAvailable
+import com.webtoapp.util.normalizeExternalIntentUrl
+import com.webtoapp.core.errorpage.ErrorPageManager
+import com.webtoapp.core.errorpage.HttpErrorPolicy
+import com.webtoapp.core.errorpage.TlsFailure
+import java.io.ByteArrayInputStream
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+class WebViewManager(
+    private val context: Context,
+    private val adBlocker: AdBlocker?
+) {
+    private val proxyScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var proxyApplyJob: Job? = null
+    private val documentScripts = DocumentStartScripts()
+    private val staticPackHandlers = java.util.WeakHashMap<WebView, () -> Unit>()
+    private val tappedPopupHandoffs = java.util.WeakHashMap<WebView, TappedPopupHandoff>()
+    private val safeAreaInstalledWebViews = java.util.WeakHashMap<WebView, Boolean>()
+    private var safeAreaUnsubscribe: (() -> Unit)? = null
+
+    companion object {
+
+        private var DESKTOP_USER_AGENT: String? = null
+        private var browsingDataClearGeneration = 0L
+        private const val DESKTOP_USER_AGENT_FALLBACK = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+
+        private val MIME_TYPE_MAP = mapOf(
+            "html" to "text/html", "htm" to "text/html",
+            "css" to "text/css", "js" to "application/javascript",
+            "mjs" to "application/javascript",
+            "json" to "application/json", "xml" to "application/xml",
+            "txt" to "text/plain", "png" to "image/png",
+            "jpg" to "image/jpeg", "jpeg" to "image/jpeg",
+            "gif" to "image/gif", "webp" to "image/webp",
+            "avif" to "image/avif", "bmp" to "image/bmp",
+            "svg" to "image/svg+xml", "ico" to "image/x-icon",
+            "mp3" to "audio/mpeg", "wav" to "audio/wav",
+            "ogg" to "audio/ogg", "mp4" to "video/mp4",
+            "webm" to "video/webm", "woff" to "font/woff",
+            "woff2" to "font/woff2", "ttf" to "font/ttf",
+            "otf" to "font/otf", "eot" to "application/vnd.ms-fontobject"
+        )
+
+        private val TEXT_MIME_TYPES = setOf(
+            "text/html", "text/css", "text/plain",
+            "application/javascript", "application/json",
+            "application/xml", "image/svg+xml"
+        )
+
+        private const val PLUGIN_NOTIFICATION_CHANNEL_ID = "plugin_notifications"
+
+        private const val TRANSPORT_WEBVIEW_TIMEOUT_MS = 15_000L
+
+        private val DESKTOP_UA_MODES = setOf(
+            UserAgentMode.CHROME_DESKTOP,
+            UserAgentMode.SAFARI_DESKTOP,
+            UserAgentMode.FIREFOX_DESKTOP,
+            UserAgentMode.EDGE_DESKTOP
+        )
+
+        private val SKIP_HEADERS = setOf("host", "connection")
+
+        private fun isLocalCleartextHost(host: String): Boolean {
+            if (host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2") return true
+
+            if (host.startsWith("10.") && host.count { it == '.' } == 3) return true
+
+            if (host.startsWith("172.")) {
+                val second = host.removePrefix("172.").substringBefore('.').toIntOrNull()
+                if (second != null && second in 16..31) return true
+            }
+
+            if (host.startsWith("192.168.")) return true
+
+            if (host == "::1" || host == "[::1]") return true
+
+            if (host.endsWith(".local")) return true
+            return false
+        }
+
+        private val CAPTCHA_HOST_SUFFIXES = setOf(
+
+            "recaptcha.net",
+            "www.recaptcha.net",
+
+            "hcaptcha.com",
+            "js.hcaptcha.com",
+            "newassets.hcaptcha.com",
+            "imgs.hcaptcha.com",
+
+            "challenges.cloudflare.com",
+            "cf-turnstile.com",
+            "turnstile.cloudflare.com",
+
+            "arkoselabs.com",
+            "client-api.arkoselabs.com",
+            "cdn.arkoselabs.com",
+            "funcaptcha.com"
+        )
+
+        private val OAUTH_HOST_SUFFIXES get() = OAuthProviderHosts.HOST_SUFFIXES
+
+        private val MAP_TILE_HOST_SUFFIXES = setOf(
+            "tile.openstreetmap.org",
+            "openstreetmap.org",
+            "tile.osm.org",
+            "tiles.mapbox.com",
+            "api.mapbox.com",
+            "maps.googleapis.com",
+            "maps.gstatic.com",
+            "khms.googleapis.com",
+            "mt0.google.com", "mt1.google.com", "mt2.google.com", "mt3.google.com",
+            "basemaps.cartocdn.com",
+            "cartodb-basemaps-a.global.ssl.fastly.net",
+            "cartodb-basemaps-b.global.ssl.fastly.net",
+            "cartodb-basemaps-c.global.ssl.fastly.net",
+            "stamen-tiles.a.ssl.fastly.net",
+            "tile.thunderforest.com",
+            "server.arcgisonline.com",
+            "tiles.stadiamaps.com",
+            "cdn.jsdelivr.net",
+            "unpkg.com",
+            "cdnjs.cloudflare.com",
+            "leafletjs.com",
+            "leaflet-extras.github.io",
+            "nominatim.openstreetmap.org",
+            "overpass-api.de",
+            "router.project-osrm.org",
+            "routing.openstreetmap.de",
+            "valhalla.openstreetmap.de"
+        )
+
+        private val WEBVIEW_WV_MARKER_REGEX = Regex(";\\s*wv\\s*\\)")
+
+        private val WEBVIEW_VERSION_TOKEN_REGEX = Regex("\\sVersion/4\\.0(?=\\s)")
+
+        @JvmStatic
+        fun stripWebViewMarker(userAgent: String): String {
+            if (userAgent.isEmpty()) return userAgent
+            var ua = userAgent
+            if (ua.contains("wv")) {
+                ua = WEBVIEW_WV_MARKER_REGEX.replace(ua, ")")
+            }
+            if (ua.contains("Chrome/") && ua.contains("Version/4.0")) {
+                ua = WEBVIEW_VERSION_TOKEN_REGEX.replace(ua, "")
+            }
+            return ua
+        }
+
+        @JvmStatic
+        fun isExternalUrl(targetUrl: String, currentUrl: String?): Boolean {
+            if (currentUrl == null) return false
+            if (isLocalAppUrl(targetUrl) && isLocalAppUrl(currentUrl)) return false
+            val targetHost = runCatching { Uri.parse(targetUrl).host?.lowercase() }.getOrNull() ?: return false
+            val currentHost = runCatching { Uri.parse(currentUrl).host?.lowercase() }.getOrNull()
+            if (currentHost.isNullOrEmpty()) return true
+            if (targetHost == currentHost) return false
+            return !targetHost.endsWith(".$currentHost") && !currentHost.endsWith(".$targetHost")
+        }
+
+        @JvmStatic
+        fun isLocalAppUrl(url: String?): Boolean {
+            if (url == null) return false
+            val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+            if (uri.scheme?.lowercase() == "file") return true
+            val host = uri.host?.lowercase() ?: return false
+            return isLoopbackHost(host)
+        }
+
+        @JvmStatic
+        fun isLoopbackHost(host: String): Boolean {
+            val h = host.lowercase()
+            return h == "127.0.0.1" || h == "localhost" || h == "[::1]" || h == "::1"
+        }
+
+        fun beginFreshBrowsingSession() {
+            browsingDataClearGeneration++
+        }
+
+        @Volatile
+        private var wipedProfileGeneration = -1L
+
+        fun noteFreshProfileWiped(wiped: Boolean) {
+            if (wiped) wipedProfileGeneration = browsingDataClearGeneration
+        }
+
+        fun wasFreshProfileWiped(): Boolean = wipedProfileGeneration == browsingDataClearGeneration
+
+        fun openFreshSessionGate(): Any = FreshSessionGate.open()
+
+        fun closeFreshSessionGate(ticket: Any) = FreshSessionGate.close(ticket)
+
+        fun runWhenFreshSessionReady(block: () -> Unit) = FreshSessionGate.runWhenReady(block)
+
+        @JvmStatic
+        fun refreshSystemDarkMode(webView: WebView?, followSystemDarkMode: Boolean) {
+            if (webView == null) return
+            try {
+                val systemInDarkMode = (webView.context.resources.configuration.uiMode and
+                    android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+                    android.content.res.Configuration.UI_MODE_NIGHT_YES
+                val useAlgorithmic = preferAlgorithmicDarkening(webView.context)
+                if (followSystemDarkMode) {
+                    if (useAlgorithmic) {
+                        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+                            WebSettingsCompat.setAlgorithmicDarkeningAllowed(webView.settings, systemInDarkMode)
+                            AppLogger.d(
+                                "WebViewManager",
+                                "Follow system dark mode: algorithmic darkening ${if (systemInDarkMode) "allowed" else "disallowed"}"
+                            )
+                        }
+                    } else if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
+                        @Suppress("DEPRECATION")
+                        WebSettingsCompat.setForceDark(
+                            webView.settings,
+                            if (systemInDarkMode) WebSettingsCompat.FORCE_DARK_ON else WebSettingsCompat.FORCE_DARK_OFF
+                        )
+                        if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK_STRATEGY)) {
+                            @Suppress("DEPRECATION")
+                            WebSettingsCompat.setForceDarkStrategy(
+                                webView.settings,
+                                WebSettingsCompat.DARK_STRATEGY_PREFER_WEB_THEME_OVER_USER_AGENT_DARKENING
+                            )
+                        }
+                        AppLogger.d(
+                            "WebViewManager",
+                            "Follow system dark mode: FORCE_DARK ${if (systemInDarkMode) "ON" else "OFF"}"
+                        )
+                    } else if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+                        WebSettingsCompat.setAlgorithmicDarkeningAllowed(webView.settings, systemInDarkMode)
+                        AppLogger.d("WebViewManager", "Follow system dark mode: algorithmic darkening allowed")
+                    }
+                } else {
+                    if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
+                        @Suppress("DEPRECATION")
+                        WebSettingsCompat.setForceDark(webView.settings, WebSettingsCompat.FORCE_DARK_OFF)
+                    }
+                    if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+                        WebSettingsCompat.setAlgorithmicDarkeningAllowed(webView.settings, false)
+                    }
+                }
+            } catch (e: Exception) {
+                AppLogger.w("WebViewManager", "refreshSystemDarkMode failed", e)
+            }
+        }
+
+        private fun preferAlgorithmicDarkening(context: Context): Boolean {
+            val targetSdk = try {
+                context.applicationInfo.targetSdkVersion
+            } catch (e: Exception) {
+                AppLogger.w("WebViewManager", "Could not read targetSdkVersion; assuming <= 32", e)
+                return false
+            }
+            return targetSdk >= android.os.Build.VERSION_CODES.TIRAMISU
+        }
+
+        @Suppress("DEPRECATION")
+        fun clearBrowsingData(
+            context: Context,
+            webView: WebView?,
+            holdNavigation: Boolean = false
+        ): Boolean {
+            var cleared = true
+            try {
+                webView?.stopLoading()
+                webView?.clearCache(true)
+                webView?.clearHistory()
+                webView?.clearFormData()
+            } catch (e: Exception) {
+                cleared = false
+                AppLogger.w("WebViewManager", "Failed to clear WebView browsing data", e)
+            }
+            try {
+                WebStorage.getInstance().deleteAllData()
+            } catch (e: Exception) {
+                cleared = false
+                AppLogger.w("WebViewManager", "Failed to clear WebStorage", e)
+            }
+            val ticket = if (holdNavigation) FreshSessionGate.open() else null
+            try {
+                val cookieManager = CookieManager.getInstance()
+                cookieManager.removeAllCookies {
+                    try {
+                        cookieManager.flush()
+                    } catch (e: Exception) {
+                        AppLogger.w("WebViewManager", "Failed to flush cookies after clear", e)
+                    }
+                    if (ticket != null) FreshSessionGate.close(ticket)
+                }
+            } catch (e: Exception) {
+                cleared = false
+                AppLogger.w("WebViewManager", "Failed to clear cookies", e)
+                if (ticket != null) FreshSessionGate.close(ticket)
+            }
+            try {
+                val db = WebViewDatabase.getInstance(context)
+                db.clearHttpAuthUsernamePassword()
+                db.clearUsernamePassword()
+                db.clearFormData()
+            } catch (e: Exception) {
+                cleared = false
+                AppLogger.w("WebViewManager", "Failed to clear WebView database", e)
+            }
+            AppLogger.i("WebViewManager", "Fresh browsing session data cleared")
+            return cleared
+        }
+
+        private val COMMON_SECOND_LEVEL_TLDS = setOf(
+            "co.uk", "org.uk", "gov.uk", "ac.uk",
+            "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn",
+            "com.hk", "com.tw",
+            "com.au", "net.au", "org.au",
+            "co.jp", "co.kr", "co.in", "com.br", "com.mx"
+        )
+
+
+        private val PLUGIN_EXTERNAL_SCHEMES = setOf("http", "https")
+
+        private const val VIEWPORT_FIT_SCREEN_JS = """(function(){
+            'use strict';
+            if(window.__wtaViewportFitApplied)return;
+            window.__wtaViewportFitApplied=true;
+
+            var meta=document.querySelector('meta[name="viewport"]');
+            if(!meta){
+                meta=document.createElement('meta');
+                meta.name='viewport';
+                document.head.appendChild(meta);
+            }
+            meta.content='width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no';
+
+            function fitContent(){
+                var vw=window.innerWidth;
+                var vh=window.innerHeight;
+                if(!vw||!vh)return;
+
+                var targets=[
+                    document.getElementById('unity-container'),
+                    document.getElementById('unity-canvas'),
+                    document.getElementById('gameContainer'),
+                    document.getElementById('game-container'),
+                    document.getElementById('canvas'),
+                    document.querySelector('canvas')
+                ];
+
+                for(var i=0;i<targets.length;i++){
+                    var el=targets[i];
+                    if(!el)continue;
+                    var w=el.offsetWidth||parseInt(el.style.width)||el.width||0;
+                    var h=el.offsetHeight||parseInt(el.style.height)||el.height||0;
+                    if(w>vw*1.1||h>vh*1.1){
+                        var scaleX=vw/w;
+                        var scaleY=vh/h;
+                        var s=Math.min(scaleX,scaleY);
+                        el.style.transformOrigin='0 0';
+                        el.style.transform='scale('+s+')';
+                        el.style.position='absolute';
+                        el.style.left=((vw-w*s)/2)+'px';
+                        el.style.top=((vh-h*s)/2)+'px';
+                        document.documentElement.style.overflow='hidden';
+                        document.body.style.overflow='hidden';
+                        break;
+                    }
+                }
+            }
+
+            if(document.readyState==='loading'){
+                document.addEventListener('DOMContentLoaded',function(){
+                    setTimeout(fitContent,300);
+                    setTimeout(fitContent,1000);
+                    setTimeout(fitContent,3000);
+                });
+            }else{
+                setTimeout(fitContent,300);
+                setTimeout(fitContent,1000);
+                setTimeout(fitContent,3000);
+            }
+
+            window.addEventListener('resize',function(){setTimeout(fitContent,200);});
+        })();"""
+
+        private const val VIEWPORT_CUSTOM_JS = """(function(){
+            'use strict';
+            if(window.__wtaViewportCustomApplied)return;
+            window.__wtaViewportCustomApplied=true;
+
+            var meta=document.querySelector('meta[name="viewport"]');
+            if(!meta){
+                meta=document.createElement('meta');
+                meta.name='viewport';
+                document.head.appendChild(meta);
+            }
+            meta.content='width=CUSTOM_WIDTH_PLACEHOLDER,initial-scale=1.0,maximum-scale=1.0,user-scalable=no';
+        })();"""
+
+        private const val SCROLL_RESTORE_JS = """(function(){
+            'use strict';
+            try{
+                if(window.__wtaScrollMemory&&typeof window.__wtaScrollMemory.scheduleRestore==='function'){
+                    window.__wtaScrollMemory.scheduleRestore();
+                }else if(window.__wtaScrollMemory&&typeof window.__wtaScrollMemory.restore==='function'){
+                    window.__wtaScrollMemory.restore(60);
+                }
+            }catch(e){}
+        })();"""
+
+        private const val BACK_STATE_GUARD_JS = """
+        (function() {
+            'use strict';
+            if (window.__wtaBackStateGuard) return;
+            window.__wtaBackStateGuard = true;
+
+            var suppressReloadUntil = 0;
+
+            window.addEventListener('popstate', function() {
+                suppressReloadUntil = Date.now() + 500;
+            }, true);
+            window.addEventListener('pageshow', function(ev) {
+                if (ev && ev.persisted) return;
+                suppressReloadUntil = Date.now() + 500;
+            }, true);
+
+            try {
+                var rawReload = location.reload.bind(location);
+                location.reload = function(forcedReload) {
+                    if (Date.now() < suppressReloadUntil) {
+                        return;
+                    }
+                    return rawReload(forcedReload);
+                };
+            } catch (e) {}
+            try {
+                var rawGo = history.go.bind(history);
+                history.go = function(delta) {
+                    if (arguments.length === 0) { return rawGo(); }
+                    var d = Number(delta);
+                    if (d === 0 && Date.now() < suppressReloadUntil) {
+                        return;
+                    }
+                    return rawGo(d);
+                };
+            } catch (e) {}
+        })();
+        """
+
+        private const val IMAGE_REPAIR_JS = """
+            (function() {
+                'use strict';
+                if (window !== window.top || window.__wtaImageRepairActive ||
+                    (location.protocol !== 'http:' && location.protocol !== 'https:')) return;
+                window.__wtaImageRepairActive = true;
+
+                var repaired = new WeakSet();
+                document.addEventListener('error', function(event) {
+                    var img = event.target;
+                    if (!event.isTrusted || !(img instanceof HTMLImageElement) || repaired.has(img)) return;
+                    var originalSrc = img.src;
+                    if (!/^https?:\/\//i.test(originalSrc)) return;
+                    repaired.add(img);
+                    img.referrerPolicy = 'no-referrer';
+                    img.src = originalSrc;
+                }, true);
+            })();
+        """
+
+        private const val COSMETIC_BRIDGE_NAME = "WtaCosmeticBridge"
+
+        private const val COSMETIC_APPLY_JS = com.webtoapp.core.adblock.CosmeticFilterScript.APPLY_JS
+
+        private const val COSMETIC_DOCUMENT_START_JS = """
+        (function() {
+            'use strict';
+            try {
+                var bridge = window.$COSMETIC_BRIDGE_NAME;
+                if (!bridge || typeof bridge.getCosmeticPayload !== 'function') return;
+                var raw = bridge.getCosmeticPayload(location.href);
+                if (!raw) return;
+                ($COSMETIC_APPLY_JS)(JSON.parse(raw));
+            } catch(e) {}
+        })();
+        """
+
+    }
+
+    fun runWhenAdBlockRulesReady(block: () -> Unit) {
+        if (adBlocker == null) block() else adBlocker.runWhenRulesInstalled(block)
+    }
+
+    private var appPluginPayloads: List<com.webtoapp.core.plugin.PluginSession.Resolved> = emptyList()
+
+    private var pluginsEnabled: Boolean = true
+
+    private var pluginEntryStyle: com.webtoapp.core.plugin.PluginEntryStyle =
+        com.webtoapp.core.plugin.PluginEntryStyle.TOOLBAR
+
+    private var pluginPanelStyle: com.webtoapp.core.plugin.PluginPanelStyle =
+        com.webtoapp.core.plugin.PluginPanelStyle.BOTTOM_SHEET
+
+    private var expectLatePluginPayloads: Boolean = false
+
+    private var pluginSession: com.webtoapp.core.plugin.PluginSession? = null
+    private var pluginHostActive = true
+
+    internal fun createSiteManager(blocker: AdBlocker? = adBlocker): WebViewManager =
+        WebViewManager(context, blocker).apply { pluginHostActive = false }
+
+    internal fun setPluginHostActive(active: Boolean) {
+        pluginHostActive = active
+        if (active) pluginSession?.attach() else pluginSession?.detach()
+    }
+
+    private var gmBridge: com.webtoapp.core.extension.GreasemonkeyBridge? = null
+    private var geoBridge: GeolocationBridge? = null
+
+    private var extensionRuntimes: MutableMap<String, com.webtoapp.core.extension.ChromeExtensionRuntime> = mutableMapOf()
+    private val extensionTokens = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val extensionPopupDialogs = mutableMapOf<String, Dialog>()
+
+    private fun extensionTokenFor(extId: String): String =
+        extensionTokens.getOrPut(extId) {
+            val bytes = ByteArray(24)
+            java.security.SecureRandom().nextBytes(bytes)
+            android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP or android.util.Base64.URL_SAFE)
+        }
+
+    private val extensionFileManager by lazy {
+        com.webtoapp.core.extension.ExtensionFileManager(context)
+    }
+
+    private val managedWebViews = java.util.WeakHashMap<WebView, WebViewProxyRequests>()
+    private val localResourceServers = java.util.Collections.synchronizedMap(java.util.WeakHashMap<WebView, LocalHttpServer>())
+
+    internal fun attachLocalResourceServer(view: WebView, server: LocalHttpServer) {
+        localResourceServers[view] = server
+    }
+
+    private val retiredWebViews = java.util.WeakHashMap<WebView, Boolean>()
+    private val speechBridges = mutableMapOf<WebView, WebSpeechSynthesisBridge>()
+
+    private val userscriptInjectionState =
+        java.util.WeakHashMap<WebView, MutableSet<String>>()
+
+    private val pagePhaseExecutionState =
+        java.util.WeakHashMap<WebView, MutableSet<String>>()
+
+    private val primeUserActivationDone = java.util.WeakHashMap<WebView, Boolean>()
+
+    @Volatile
+    var isNavigatingBack: Boolean = false
+        private set
+
+    private var previousHistoryIndex: Int = -1
+
+    fun markNavigatingBack() {
+        isNavigatingBack = true
+    }
+
+    private var errorPageManager: ErrorPageManager? = null
+    private var lastFailedUrl: String? = null
+
+    private var fileRetryCount = 0
+    private var fileRetryUrl: String? = null
+    private val FILE_MAX_RETRIES = 3
+    private val FILE_RETRY_DELAY_MS = 500L
+    private var loopbackMainFrameRetryCount = 0
+    private var loopbackMainFrameRetryUrl: String? = null
+    private var loopbackMainFrameRetryPending = false
+    private var loopbackMainFrameRetryRunnable: Runnable? = null
+    private var loopbackMainFrameRetryView: WebView? = null
+    private val LOOPBACK_MAIN_FRAME_MAX_RETRIES = 3
+    private val LOOPBACK_MAIN_FRAME_RETRY_DELAY_MS = 150L
+
+    private val mainFrameHttpRetry = MainFrameHttpRetry()
+    private val offlineNavigationRetry = OfflineNavigationRetry()
+    private val OFFLINE_NAVIGATION_RETRY_DELAY_MS = 400L
+    private var mainFrameRefererUrl: String? = null
+
+    private val reloadBreaker = ReloadCircuitBreaker()
+
+    private var lastDownloadInterceptedUrl: String? = null
+    private var lastDownloadInterceptedAtMs = 0L
+    private val DOWNLOAD_INTERCEPT_RETRY_SUPPRESS_MS = 10_000L
+
+    private var thirdPartyCookiesForceEnabled = false
+
+    private fun noteDownloadInterceptedUrl(url: String) {
+        lastDownloadInterceptedUrl = url
+        lastDownloadInterceptedAtMs = android.os.SystemClock.elapsedRealtime()
+    }
+
+    private fun wasRecentlyInterceptedForDownload(url: String): Boolean {
+        val intercepted = lastDownloadInterceptedUrl ?: return false
+        return url == intercepted &&
+            android.os.SystemClock.elapsedRealtime() - lastDownloadInterceptedAtMs <
+                DOWNLOAD_INTERCEPT_RETRY_SUPPRESS_MS
+    }
+
+    private fun cancelLoopbackMainFrameRetry() {
+        val pending = loopbackMainFrameRetryRunnable
+        val view = loopbackMainFrameRetryView
+        if (pending != null && view != null) {
+            view.removeCallbacks(pending)
+        }
+        loopbackMainFrameRetryRunnable = null
+        loopbackMainFrameRetryView = null
+        loopbackMainFrameRetryCount = 0
+        loopbackMainFrameRetryUrl = null
+        loopbackMainFrameRetryPending = false
+    }
+
+    private val failoverCursor = java.util.WeakHashMap<WebView, Int>()
+
+    private val failoverTimeoutRunnable = java.util.WeakHashMap<WebView, Runnable>()
+
+    private fun advanceFailover(view: WebView, config: WebViewConfig, reason: String, failedUrl: String?): Boolean {
+        if (!config.failoverEnabled) return false
+        val urls = config.failoverUrls
+        if (urls.isEmpty()) return false
+        val current = failoverCursor[view] ?: 0
+        if (current >= urls.size) {
+            AppLogger.i("WebViewManager", "Failover exhausted (tried ${urls.size}): $failedUrl reason=$reason")
+            return false
+        }
+        val nextUrl = urls[current]
+        if (!reloadBreaker.noteAutoReload(nextUrl)) {
+            AppLogger.w("WebViewManager", "Failover circuit breaker tripped, showing error instead: $nextUrl reason=$reason")
+            return false
+        }
+        failoverCursor[view] = current + 1
+        AppLogger.i(
+            "WebViewManager",
+            "Failover ${current + 1}/${urls.size} reason=$reason from=$failedUrl -> $nextUrl"
+        )
+
+        cancelLoopbackMainFrameRetry()
+        cancelFailoverTimeout(view)
+        view.loadUrl(nextUrl)
+        return true
+    }
+
+    private fun cancelFailoverTimeout(view: WebView) {
+        val pending = failoverTimeoutRunnable.remove(view) ?: return
+        view.removeCallbacks(pending)
+    }
+
+    private fun scheduleFailoverTimeoutIfNeeded(view: WebView, config: WebViewConfig, url: String?) {
+        if (!config.failoverEnabled) return
+        if (!config.failoverTriggers.timeout) return
+        if (url.isNullOrBlank() || url == "about:blank") return
+        cancelFailoverTimeout(view)
+        val timeoutMs = config.failoverTimeoutSeconds.coerceIn(5, 60) * 1000L
+        val runnable = Runnable {
+            failoverTimeoutRunnable.remove(view)
+
+            if (view.url == url || currentMainFrameUrl == url) {
+                advanceFailover(view, config, reason = "TIMEOUT_${timeoutMs}ms", failedUrl = url)
+            }
+        }
+        failoverTimeoutRunnable[view] = runnable
+        view.postDelayed(runnable, timeoutMs)
+    }
+
+    @Volatile
+    private var currentMainFrameUrl: String? = null
+
+    private val cookieFlushRunnable = Runnable { WebViewCookiePersistence.requestFlush() }
+
+    private fun desktopUserAgent(): String {
+        DESKTOP_USER_AGENT?.let { return it }
+        val userAgent = try {
+            val defaultUA = WebSettings.getDefaultUserAgent(context)
+            val chromeVersion = Regex("""Chrome/(\d+\.\d+\.\d+\.\d+)""").find(defaultUA)
+                ?.groupValues?.get(1) ?: "130.0.0.0"
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chromeVersion Safari/537.36"
+        } catch (e: Exception) {
+            AppLogger.w("WebViewManager", "Failed to extract Chrome version, using fallback", e)
+            DESKTOP_USER_AGENT_FALLBACK
+        }
+        DESKTOP_USER_AGENT = userAgent
+        return userAgent
+    }
+
+    private fun getActivePluginsForCurrentApp(): List<com.webtoapp.core.plugin.Plugin> {
+        if (!pluginsEnabled) return emptyList()
+        return appPluginPayloads.map { it.plugin }
+    }
+
+    private var appliedBrowsingDataClearGeneration = -1L
+
+    @SuppressLint("SetJavaScriptEnabled")
+    fun configureWebView(
+        webView: WebView,
+        config: WebViewConfig,
+        callbacks: WebViewCallbacks,
+        pluginPayloads: List<com.webtoapp.core.plugin.PluginSession.Resolved> = emptyList(),
+        pluginsEnabled: Boolean = true,
+        pluginEntryStyle: com.webtoapp.core.plugin.PluginEntryStyle =
+            com.webtoapp.core.plugin.PluginEntryStyle.TOOLBAR,
+        pluginPanelStyle: com.webtoapp.core.plugin.PluginPanelStyle =
+            com.webtoapp.core.plugin.PluginPanelStyle.BOTTOM_SHEET,
+        expectLatePluginPayloads: Boolean = false,
+        browserDisguiseConfig: com.webtoapp.core.appearance.BrowserDisguiseConfig? = null,
+        deviceDisguiseConfig: com.webtoapp.core.appearance.DeviceDisguiseConfig? = null
+    ) {
+
+        if (com.webtoapp.BuildConfig.DEBUG) {
+            WebView.setWebContentsDebuggingEnabled(true)
+        }
+
+        this.currentConfig = config
+        SystemAutofill.configure(webView, config.systemAutofillEnabled)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+            } catch (e: Exception) {
+                AppLogger.w("WebViewManager", "setRendererPriorityPolicy failed", e)
+            }
+        }
+
+        if (config.clearBrowsingDataOnLaunch && appliedBrowsingDataClearGeneration != browsingDataClearGeneration) {
+            appliedBrowsingDataClearGeneration = browsingDataClearGeneration
+            if (!wasFreshProfileWiped()) {
+                clearBrowsingData(context, webView, holdNavigation = true)
+            }
+        }
+
+        this.cachedBrowserDisguiseConfig = browserDisguiseConfig
+        this.cachedBrowserDisguiseJs = if (browserDisguiseConfig?.enabled == true) {
+            com.webtoapp.core.appearance.BrowserDisguiseJsGenerator.generate(browserDisguiseConfig, context.resources).also { js ->
+                val coverage = com.webtoapp.core.appearance.BrowserDisguiseConfig.calculateCoverage(browserDisguiseConfig)
+                AppLogger.d("WebViewManager", "Browser Disguise JS cached: ${js.length} chars, coverage=${"%,.0f".format(coverage * 100)}%")
+            }
+        } else null
+
+        this.cachedKernelFlavorJs = null
+
+        this.appPluginPayloads = pluginPayloads
+        this.pluginsEnabled = pluginsEnabled
+        this.pluginEntryStyle = pluginEntryStyle
+        this.pluginPanelStyle = pluginPanelStyle
+        this.expectLatePluginPayloads = expectLatePluginPayloads
+
+        this.currentDeviceDisguiseConfig = deviceDisguiseConfig
+
+        this.resolvedBrowserIdentity = resolveBrowserIdentityFor(config)
+
+        this.cachedKernelFlavorJs = resolvedBrowserIdentity.profile
+            ?.buildFlavorJs()
+            ?.takeIf { it.isNotEmpty() }
+            ?.also { js ->
+                AppLogger.d(
+                    "WebViewManager",
+                    "Kernel Flavor JS cached: ${resolvedBrowserIdentity.profile?.flavor?.name}, ${js.length} chars"
+                )
+            }
+
+        errorPageManager = ErrorPageManager(
+            config.errorPageConfig.copy(language = com.webtoapp.core.i18n.Strings.currentLanguage.value.name)
+        )
+
+        AppLogger.d("WebViewManager", "configureWebView: plugins=${pluginPayloads.size}, enabled=$pluginsEnabled, entry=$pluginEntryStyle, panel=$pluginPanelStyle")
+
+        val dnsManager = com.webtoapp.core.dns.DnsManager(context)
+        val hostsMappingEnabled = config.hostsMappingEnabled && config.hostsMappings.isNotEmpty()
+        val hostsMappingCanApply = hostsMappingEnabled && config.proxyMode == "NONE"
+        val dohCanApplyViaLocalProxy = config.dnsMode != "SYSTEM" &&
+            config.dnsConfig.effectiveDohUrl.isNotBlank() &&
+            config.proxyMode == "NONE"
+
+        if (config.dnsMode != "SYSTEM") {
+            AppLogger.d("WebViewManager", "Applying DoH DNS: mode=${config.dnsMode}, provider=${config.dnsConfig.provider}")
+            dnsManager.applyDnsConfig(config.dnsConfig)
+            com.webtoapp.core.engine.GeckoViewEngine.applyDnsConfig(config.dnsConfig)
+        } else {
+            dnsManager.clearDnsConfig()
+            com.webtoapp.core.engine.GeckoViewEngine.applyDnsConfig(
+                com.webtoapp.data.model.DnsConfig(provider = "custom", customDohUrl = "")
+            )
+        }
+
+        GeckoViewEngine.applyAntiCapture(config.antiCapture)
+        GeckoViewEngine.applyAutoplayPolicy(config.mediaAutoplayEnabled)
+        GeckoViewEngine.applyOverscrollEffect(config.overscrollEffectEnabled)
+
+        val tlsFingerprintEnabled = config.tlsFingerprintEnabled &&
+            config.tlsFingerprintTemplate.isNotBlank()
+        val echUpstream = config.dnsConfig.echEffective
+        val needsMitmBridge = tlsFingerprintEnabled || config.forceHttp3 || echUpstream
+
+        if (needsMitmBridge) {
+            val template = TlsFingerprintTemplate.fromId(config.tlsFingerprintTemplate)
+            val upstreamSocks = if (config.proxyMode == "STATIC" &&
+                (config.proxyType == "SOCKS5" || config.proxyType == "SOCKS")) {
+                LocalHttpToSocksBridge.Upstream(
+                    host = config.proxyHost,
+                    port = config.proxyPort,
+                    username = config.proxyUsername,
+                    password = config.proxyPassword
+                )
+            } else {
+                null
+            }
+            if (config.forceHttp3 && upstreamSocks != null) {
+                AppLogger.w("WebViewManager", "强制 HTTP/3 ignored: SOCKS upstream proxy takes precedence")
+            }
+            if (echUpstream && upstreamSocks != null) {
+                AppLogger.w("WebViewManager", "ECH ignored on system engine: SOCKS upstream proxy takes precedence")
+            }
+
+            val mitmPort = TlsMitmBridge.start(
+                config = TlsMitmBridge.Config(
+                    template = template,
+                    customCipherSuites = if (TlsFingerprintTemplate.isCustom(config.tlsFingerprintTemplate)) {
+                        config.tlsFingerprintCustomCiphers
+                    } else {
+                        emptyList()
+                    },
+                    upstreamSocks = upstreamSocks,
+                    forceHttp3 = config.forceHttp3,
+                    echUpstream = echUpstream
+                ),
+                caDir = context.filesDir,
+                customCaAnchors = runCatching {
+                    CustomCaTrustStore.init(context)
+                    CustomCaTrustStore.getAnchorCertificates()
+                }.getOrDefault(emptyList()),
+                appContext = context.applicationContext
+            )
+
+            if (mitmPort > 0) {
+                AppLogger.d("WebViewManager", "TLS MITM bridge started on 127.0.0.1:$mitmPort template=${template.id} socks=${upstreamSocks != null}")
+                TlsMitmBridge.setDnsManager(if (config.dnsMode != "SYSTEM") dnsManager else null)
+                GeckoViewEngine.setTlsMitmActive(true)
+                proxyApplyJob?.cancel()
+                proxyApplyJob = proxyScope.launch {
+                    try {
+                        PacProxyManager(context).applyProxy(
+                            proxyMode = "STATIC",
+                            staticProxyHost = "127.0.0.1",
+                            staticProxyPort = mitmPort,
+                            staticProxyType = "HTTP",
+                            bypassRules = emptyList()
+                        )
+                    } catch (e: Exception) {
+                        AppLogger.e("WebViewManager", "Failed to apply TLS MITM proxy", e)
+                    }
+                }
+
+                GeckoViewEngine.applyProxyConfig(
+                    ProxyConfig(
+                        mode = "STATIC",
+                        host = "127.0.0.1",
+                        port = mitmPort,
+                        type = "HTTP"
+                    )
+                )
+
+                LocalHttpHostMappingBridge.stop()
+                LocalHttpToSocksBridge.stop()
+            } else {
+                AppLogger.e("WebViewManager", "TLS MITM bridge failed to start, falling back to normal proxy")
+                TlsMitmBridge.stop()
+                applyNormalProxy(config, dnsManager, hostsMappingCanApply, dohCanApplyViaLocalProxy, hostsMappingEnabled)
+            }
+        } else {
+            TlsMitmBridge.stop()
+            GeckoViewEngine.setTlsMitmActive(false)
+            applyNormalProxy(config, dnsManager, hostsMappingCanApply, dohCanApplyViaLocalProxy, hostsMappingEnabled)
+        }
+
+        val localClient = when {
+            LocalHttpHostMappingBridge.isRunning() -> LocalHttpHostMappingBridge.requestedHosts.attach()
+            LocalHttpToSocksBridge.isRunning() -> LocalHttpToSocksBridge.requestedHosts.attach()
+            else -> null
+        }
+        val proxyRequests = WebViewProxyRequests(localClient, TlsMitmBridge.isRunning())
+        managedWebViews.put(webView, proxyRequests)?.close()
+        if (webView is WtaWebView) {
+            webView.owner = this
+            if (config.javaScriptEnabled && webView.pageColors == null) {
+                webView.pageColors = PageColorObservation(webView)
+            }
+        }
+        if (config.javaScriptEnabled && config.enableNativeBridge) {
+            if (webView !in speechBridges) {
+                WebSpeechSynthesisBridge.install(webView)?.let { speechBridges[webView] = it }
+            }
+        } else {
+            speechBridges.remove(webView)?.release(webView)
+        }
+
+        val cookieManager = CookieManager.getInstance()
+        cookieManager.setAcceptCookie(true)
+
+        val acceptThirdParty = if (config.enableCloudflareCompat) {
+            true
+        } else if (!config.acceptThirdPartyCookies) {
+            false
+        } else when (config.thirdPartyCookieMode) {
+            com.webtoapp.data.model.ThirdPartyCookieMode.NONE -> false
+            com.webtoapp.data.model.ThirdPartyCookieMode.SAME_SITE_LAX,
+            com.webtoapp.data.model.ThirdPartyCookieMode.ALL -> true
+        }
+        cookieManager.setAcceptThirdPartyCookies(webView, acceptThirdParty)
+
+        AppLogger.d("WebViewManager", "Cookie persistence enabled (thirdParty=$acceptThirdParty mode=${config.thirdPartyCookieMode})")
+
+        val isDesktopModeRequested = config.userAgentMode in DESKTOP_UA_MODES || config.desktopMode || (currentDeviceDisguiseConfig?.requiresDesktopViewport() == true)
+
+        val preferLandscapeEmbeddedViewport = config.landscapeMode && !isDesktopModeRequested
+
+        val zoomPlan = planPageZoom(config.pageZoomPercent, config.initialScale, config.pageZoomBasisPoints)
+        val zoomLabel = zoomPlan.preciseZoom?.let(::formatPageZoom) ?: zoomPlan.initialScalePercent.toString()
+        if (webView is WtaWebView) webView.pageZoomCorrection = null
+
+        webView.apply {
+            settings.apply {
+
+                javaScriptEnabled = config.javaScriptEnabled
+
+                javaScriptCanOpenWindowsAutomatically = config.javaScriptCanOpenWindows && when (config.jsOpenWindowsPolicy) {
+                    com.webtoapp.data.model.JsOpenWindowsPolicy.ALLOW -> true
+                    com.webtoapp.data.model.JsOpenWindowsPolicy.BLOCK -> false
+                    com.webtoapp.data.model.JsOpenWindowsPolicy.PROMPT -> true
+                }
+
+                domStorageEnabled = config.domStorageEnabled
+                databaseEnabled = config.databaseEnabled
+
+                allowFileAccess = config.allowFileAccess
+                allowContentAccess = config.allowContentAccess
+
+                cacheMode = if (config.cacheEnabled) {
+                    WebSettings.LOAD_DEFAULT
+                } else {
+                    WebSettings.LOAD_NO_CACHE
+                }
+
+                setSupportZoom(config.zoomEnabled)
+                builtInZoomControls = config.zoomEnabled
+                displayZoomControls = false
+
+                useWideViewPort = true
+                loadWithOverviewMode = if (zoomPlan.zoomActive) {
+                    false
+                } else {
+                    !preferLandscapeEmbeddedViewport
+                }
+
+                if (zoomPlan.zoomActive) {
+                    AppLogger.d("WebViewManager", "Page zoom active: viewport modes deferred ($zoomLabel%)")
+                } else if (config.viewportMode == com.webtoapp.data.model.ViewportMode.FIT_SCREEN) {
+                    useWideViewPort = true
+                    loadWithOverviewMode = true
+                    AppLogger.d("WebViewManager", "ViewportMode.FIT_SCREEN applied: overview fit + JS adaptation")
+                } else if (config.viewportMode == com.webtoapp.data.model.ViewportMode.DESKTOP) {
+                    useWideViewPort = true
+                    loadWithOverviewMode = true
+                    textZoom = 100
+                    AppLogger.d("WebViewManager", "ViewportMode.DESKTOP applied")
+                } else if (config.viewportMode == com.webtoapp.data.model.ViewportMode.CUSTOM) {
+                    useWideViewPort = true
+                    loadWithOverviewMode = true
+                    AppLogger.d("WebViewManager", "ViewportMode.CUSTOM applied: width=${config.customViewportWidth}")
+                }
+
+                val identity = resolvedBrowserIdentity
+                if (identity.userAgent != null) {
+                    val stripped = stripWebViewMarker(identity.userAgent)
+                    userAgentString = stripped
+                    com.webtoapp.core.kernel.KernelFlavorMetadata.apply(
+                        webView,
+                        com.webtoapp.core.kernel.UserAgentProfileDeriver.derive(stripped) ?: identity.profile
+                    )
+                    AppLogger.d(
+                        "WebViewManager",
+                        "Browser identity applied (${identity.profile?.flavor?.name ?: "derived-from-UA"}): " +
+                            "${userAgentString.take(80)}..."
+                    )
+                } else {
+                    val stripped = stripWebViewMarker(userAgentString)
+                    userAgentString = stripped
+                    com.webtoapp.core.kernel.UserAgentProfileDeriver.derive(stripped)?.let { profile ->
+                        com.webtoapp.core.kernel.KernelFlavorMetadata.apply(webView, profile)
+                        if (!androidx.webkit.WebViewFeature.isFeatureSupported(
+                                androidx.webkit.WebViewFeature.USER_AGENT_METADATA
+                            ) && cachedKernelFlavorJs.isNullOrEmpty()
+                        ) {
+                            cachedKernelFlavorJs = profile.buildFlavorJs().takeIf { it.isNotEmpty() }
+                        }
+                    }
+                    AppLogger.d("WebViewManager", "User-Agent (system default, wv stripped): ${userAgentString.take(80)}...")
+                }
+
+                if (!isDesktopModeRequested && identity.userAgent == null) {
+                    val hasActiveChromeExt = getActivePluginsForCurrentApp().any { plugin ->
+                        plugin.kind == com.webtoapp.core.plugin.PluginKind.CHROME_EXTENSION &&
+                        plugin.chromeExtId.isNotEmpty()
+                    }
+                    if (hasActiveChromeExt) {
+                        val desktopUa = desktopUserAgent()
+                        userAgentString = desktopUa
+                        com.webtoapp.core.kernel.KernelFlavorMetadata.apply(
+                            webView,
+                            com.webtoapp.core.kernel.UserAgentProfileDeriver.derive(desktopUa)
+                        )
+                        AppLogger.d("WebViewManager", "Desktop UA auto-enabled for active Chrome extension(s)")
+                    }
+                }
+
+                try {
+                    val isoUa = com.webtoapp.core.privacy.IsolationManager.getInitializedInstance()?.getUserAgent()
+                    if (isoUa != null) {
+                        userAgentString = stripWebViewMarker(isoUa)
+                        com.webtoapp.core.kernel.KernelFlavorMetadata.apply(
+                            webView,
+                            com.webtoapp.core.kernel.UserAgentProfileDeriver.derive(isoUa)
+                        )
+                        AppLogger.d("WebViewManager", "Isolation fingerprint UA applied: ${isoUa.take(60)}...")
+                    }
+                } catch (e: Exception) {
+                    AppLogger.w("WebViewManager", "Isolation UA apply failed", e)
+                }
+
+                if (isDesktopModeRequested) {
+                    useWideViewPort = true
+                    if (!zoomPlan.zoomActive) {
+                        loadWithOverviewMode = true
+                    }
+                    textZoom = 100
+                } else if (preferLandscapeEmbeddedViewport) {
+                    AppLogger.d(
+                        "WebViewManager",
+                        "Landscape viewport policy applied: disable overview shrink-fit (loadWithOverviewMode=false)"
+                    )
+                }
+
+                mixedContentMode = if (!config.allowMixedContent) {
+                    WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                } else when (config.mixedContentMode) {
+                    com.webtoapp.data.model.MixedContentMode.NEVER -> WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    com.webtoapp.data.model.MixedContentMode.COMPATIBILITY -> WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                    com.webtoapp.data.model.MixedContentMode.ALWAYS -> WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                }
+
+                mediaPlaybackRequiresUserGesture = if (!config.mediaAutoplayEnabled) {
+                    true
+                } else {
+                    false
+                }
+
+                @Suppress("DEPRECATION")
+                setGeolocationEnabled(config.geolocationEnabled)
+
+                @Suppress("DEPRECATION")
+                setGeolocationDatabasePath(context.filesDir.absolutePath)
+
+                allowFileAccessFromFileURLs = config.allowFileAccessFromFileURLs
+                allowUniversalAccessFromFileURLs = config.allowUniversalAccessFromFileURLs
+
+                WebViewManager.refreshSystemDarkMode(webView, config.followSystemDarkMode)
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+
+                }
+            }
+
+            overScrollMode = if (config.overscrollEffectEnabled) {
+                WebView.OVER_SCROLL_IF_CONTENT_SCROLLS
+            } else {
+                WebView.OVER_SCROLL_NEVER
+            }
+
+            isScrollbarFadingEnabled = true
+            scrollBarStyle = WebView.SCROLLBARS_INSIDE_OVERLAY
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
+
+            if (zoomPlan.zoomActive) {
+                applySystemPageZoom(zoomPlan.initialScalePercent, zoomPlan.preciseZoom)
+                AppLogger.d("WebViewManager", "Set system page zoom: $zoomLabel%")
+            } else if (config.initialScale > 0) {
+                setInitialScale(config.initialScale)
+                AppLogger.d("WebViewManager", "Set initial scale: ${config.initialScale}%")
+            } else if (config.viewportMode == com.webtoapp.data.model.ViewportMode.FIT_SCREEN) {
+
+                setInitialScale(1)
+                AppLogger.d("WebViewManager", "FIT_SCREEN: forced initial scale to 1 (override DPI scaling)")
+            } else if (config.viewportMode == com.webtoapp.data.model.ViewportMode.CUSTOM) {
+
+                setInitialScale(1)
+                AppLogger.d("WebViewManager", "ViewportMode.CUSTOM: forced initial scale to 1 (custom width=${config.customViewportWidth})")
+            } else {
+                setInitialScale(0)
+            }
+
+            applyConfiguredTextZoom(config.textZoomPercent)
+
+            val scriptWindowsAllowed = config.javaScriptCanOpenWindows &&
+                config.jsOpenWindowsPolicy != com.webtoapp.data.model.JsOpenWindowsPolicy.BLOCK &&
+                config.newWindowBehavior != NewWindowBehavior.BLOCK
+            settings.setSupportMultipleWindows(scriptWindowsAllowed || config.openTappedLinksInBrowser)
+            if (scriptWindowsAllowed && config.javaScriptEnabled && config.openTappedLinksInBrowser && TappedPopupHandoff.supported()) {
+                if (this !in tappedPopupHandoffs) {
+                    tappedPopupHandoffs[this] = TappedPopupHandoff().also { it.install(this) }
+                }
+            } else {
+                tappedPopupHandoffs.remove(this)?.remove(this)
+            }
+
+            webViewClient = createWebViewClient(config, callbacks, zoomPlan, proxyRequests)
+
+            webChromeClient = createWebChromeClient(config, callbacks)
+
+            documentScripts.remove(this)
+            staticPackHandlers.remove(this)?.invoke()
+            releaseSafeArea(this)
+            if (config.javaScriptEnabled) {
+                installSelectionColor(this, config)
+                if (config.virtualController.enabled) {
+                    documentScripts.install(this, DocumentScript.CONTROLLER) { ControllerScript.start(config.virtualController) }
+                }
+                documentScripts.install(this, DocumentScript.VIDEO_FIT) { VideoElementFit.SCRIPT }
+                documentScripts.install(this, DocumentScript.WASM_STREAM) { WasmStreamCompat.SCRIPT }
+                cachedKernelFlavorJs?.takeIf { it.isNotEmpty() }?.let { script ->
+                    documentScripts.install(this, DocumentScript.KERNEL_FLAVOR) { script }
+                }
+                installSafeAreaDocumentStart(this, config)
+                if (config.enableImageRepair) {
+                    documentScripts.install(this, DocumentScript.IMAGE_REPAIR) { IMAGE_REPAIR_JS }
+                }
+                if (config.domStorageEnabled && (config.enablePrivateNetworkBridge || config.enableCorsBypass)) {
+                    documentScripts.install(this, DocumentScript.PRIVATE_NETWORK) { privateNetworkScriptWithScope(config) }
+                }
+            }
+            if (config.enableCloudflareCompat) {
+                documentScripts.install(this, DocumentScript.CLOUDFLARE) { CloudflareCompat.generateCompatJs() }
+            }
+            if (config.enableBackStatePreservation) {
+                documentScripts.install(this, DocumentScript.BACK_STATE) { BACK_STATE_GUARD_JS }
+            }
+            if (config.backgroundMediaPlayback) {
+                (this as? WtaWebView)?.ensureBackgroundInterface()
+                documentScripts.install(this, DocumentScript.BACKGROUND_MEDIA) { BackgroundMediaScript.INSTALL }
+            }
+
+            if (config.downloadEnabled) {
+                setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
+                    noteDownloadInterceptedUrl(url)
+                    val referrer = WebDownloadReferrer.fromPage(url, this.url)
+                    callbacks.onDownloadStart(url, userAgent, contentDisposition, mimeType, contentLength, referrer)
+                }
+
+                if (config.enableBlobDownloadInterception) {
+                    documentScripts.install(this, DocumentScript.DOWNLOAD) { downloadBridgeScriptWithScope(config) }
+                } else {
+                    documentScripts.install(this, DocumentScript.BLOB_CACHE) { DownloadBridge.getBlobCacheHookScript() }
+                }
+            }
+
+            if (config.enableShareBridge) {
+                addJavascriptInterface(ShareBridge(context), "NativeShareBridge")
+                documentScripts.install(this, DocumentScript.SHARE) { ShareBridgeScript.INSTALL }
+            }
+
+            if (config.enableShareReceive) {
+                addJavascriptInterface(
+                    com.webtoapp.core.share.ShareInboxBridge(context),
+                    com.webtoapp.core.share.ShareReceiveContract.JS_BRIDGE_NAME
+                )
+                documentScripts.install(this, DocumentScript.SHARE_INBOX) { com.webtoapp.core.share.SHARE_INBOX_BOOTSTRAP_JS }
+            } else {
+                removeJavascriptInterface(com.webtoapp.core.share.ShareReceiveContract.JS_BRIDGE_NAME)
+            }
+
+            if (config.enablePrintBridge) {
+                documentScripts.install(this, DocumentScript.PRINT) { PrintBridge.getInjectionScript() }
+            }
+
+            if (config.enableNotificationPolyfill) {
+                WebNotificationBridge.install(context)
+                documentScripts.install(this, DocumentScript.NOTIFICATIONS) { getNotificationPolyfillScript() }
+            }
+
+            if (config.staticAssetPackEnabled) {
+                staticPackHandlers[this] = ServiceWorkerRequestRouter.addHandler { request ->
+                    val reqUrl = request.url?.toString() ?: return@addHandler null
+                    if (request.isForMainFrame) return@addHandler null
+                    if (!reqUrl.startsWith("http://") && !reqUrl.startsWith("https://")) return@addHandler null
+                    resolveStaticPackAsset(reqUrl, config)
+                }
+            }
+
+            if (adBlocker?.isEnabled() == true && config.javaScriptEnabled) {
+                documentScripts.install(this, DocumentScript.COSMETIC_FILTER) {
+                    addJavascriptInterface(CosmeticFilterJsInterface(), COSMETIC_BRIDGE_NAME)
+                    COSMETIC_DOCUMENT_START_JS
+                }
+            }
+
+            if (config.geolocationEnabled) {
+                geoBridge?.destroy()
+                val bridge = GeolocationBridge(
+                    context = context,
+                    policy = config.geolocationPolicy.name,
+                    accuracy = config.geolocationAccuracy.name,
+                    webViewProvider = { webView },
+                    permissionRequester = { onResult -> callbacks.requestGeolocationAccess(onResult) }
+                )
+                geoBridge = bridge
+                addJavascriptInterface(bridge, GeolocationBridge.JS_INTERFACE_NAME)
+                documentScripts.install(this, DocumentScript.GEOLOCATION) { GeolocationBridge.getShimScript() }
+            }
+
+            val ddConfig = currentDeviceDisguiseConfig
+            if (ddConfig != null && ddConfig.enabled && ddConfig.requiresDesktopViewport()) {
+                val disguiseScript = ddConfig.generateSpoofScript()
+                if (disguiseScript.isNotBlank()) {
+                    documentScripts.install(this, DocumentScript.DEVICE_DISGUISE) { disguiseScript }
+                }
+            }
+
+            val hasUserscriptPlugins = runCatching {
+                pluginPayloads.any { it.plugin.kind == com.webtoapp.core.plugin.PluginKind.USERSCRIPT }
+            }.getOrDefault(false)
+            gmBridge?.destroy()
+            gmBridge = null
+            if (hasUserscriptPlugins || expectLatePluginPayloads) {
+                val bridge = com.webtoapp.core.extension.GreasemonkeyBridge(context) { webView }
+                bridge.onMenuCommandsChanged = { scriptId, names ->
+                    pluginSession?.updateMenuCommands(scriptId, names)
+                }
+                gmBridge = bridge
+                addJavascriptInterface(bridge, com.webtoapp.core.extension.GreasemonkeyBridge.JS_INTERFACE_NAME)
+            } else {
+                removeJavascriptInterface(com.webtoapp.core.extension.GreasemonkeyBridge.JS_INTERFACE_NAME)
+            }
+
+            pluginSession?.destroy()
+            pluginSession = null
+            destroyChromePanelWebViews()
+            removeJavascriptInterface("__hcjBridge")
+            if (pluginsEnabled) {
+                val session = com.webtoapp.core.plugin.PluginSession(
+                    configStore = com.webtoapp.core.plugin.PluginConfigStore(context),
+                    appLang = { Strings.lang.code },
+                    pageEvaluator = { js -> evaluateJavascript(js, null) },
+                    notifySink = { pid, title, body ->
+                        postPluginNotification(pid, title, body)
+                    }
+                )
+                session.onChromeEntry = { plugin ->
+                    val page = plugin.popupPath.ifBlank { plugin.optionsPagePath }
+                    if (page.isNotBlank()) showChromeExtensionPage(plugin.chromeExtId, page)
+                }
+                session.userscriptAliasFor = { pid -> gmBridge?.storageAliasFor(pid) ?: pid }
+                session.panelRequestOverride = { resolved ->
+                    if (resolved.plugin.kind == com.webtoapp.core.plugin.PluginKind.CHROME_EXTENSION) {
+                        val page = resolved.plugin.popupPath.ifBlank { resolved.plugin.optionsPagePath }
+                        if (page.isBlank()) null else com.webtoapp.core.plugin.PluginHostState.PanelRequest(
+                            pluginId = resolved.plugin.id,
+                            kind = resolved.plugin.kind,
+                            url = "chrome-extension://${resolved.plugin.chromeExtId}/$page"
+                        )
+                    } else null
+                }
+                session.popupWebViewFactory = { url -> createChromePanelWebView(url) }
+                session.onPanelClosed = { destroyChromePanelWebViews() }
+                session.shareHandler = { title, text, url ->
+                    ShareBridge(context).shareText(title, text, url)
+                }
+                session.openExternalHandler = { url -> openPluginExternalUrl(url) }
+                session.clearDataHandler = {
+                    clearBrowsingData(context, webView)
+                }
+                session.exitAppHandler = {
+                    context.findActivity()?.let { activity ->
+                        if (activity.isTaskRoot) activity.finishAffinity() else activity.finish()
+                    }
+                }
+                session.setPlugins(pluginPayloads)
+                if (pluginHostActive) session.attach()
+                addJavascriptInterface(session.bridge, "__hcjBridge")
+                pluginSession = session
+            }
+
+            initChromeExtensionRuntimes(webView)
+
+            if (config.enableKernelDisguise) {
+
+                val level = when (config.kernelDisguiseLevel) {
+                    com.webtoapp.data.model.KernelDisguiseLevel.BASIC ->
+                        com.webtoapp.core.kernel.BrowserKernel.Level.BASIC
+                    com.webtoapp.data.model.KernelDisguiseLevel.STANDARD ->
+                        com.webtoapp.core.kernel.BrowserKernel.Level.STANDARD
+                    com.webtoapp.data.model.KernelDisguiseLevel.DEEP ->
+                        com.webtoapp.core.kernel.BrowserKernel.Level.DEEP
+                }
+                com.webtoapp.core.kernel.BrowserKernel.configureWebView(webView, level)
+            }
+
+            reapplyRequestUserAgent(webView, isDesktopModeRequested)
+
+            isFocusable = true
+            isFocusableInTouchMode = true
+            requestFocus()
+        }
+    }
+
+    fun updatePluginPayloads(webView: WebView, payloads: List<com.webtoapp.core.plugin.PluginSession.Resolved>) {
+        appPluginPayloads = payloads
+        if (!pluginsEnabled) return
+        val session = pluginSession ?: return
+        session.setPlugins(payloads)
+        initChromeExtensionRuntimes(webView)
+        if (ensureDesktopUaForDeferredChromeExt(webView)) return
+        val url = webView.url?.takeIf { it.isNotBlank() && it != "about:blank" } ?: return
+        session.onUrlChanged(url)
+        injectPlugins(webView, url, ScriptRunTime.DOCUMENT_START)
+        injectPlugins(webView, url, ScriptRunTime.DOCUMENT_END)
+        injectPlugins(webView, url, ScriptRunTime.DOCUMENT_IDLE)
+    }
+
+    private fun postPluginNotification(pluginId: String, title: String, body: String) {
+        com.webtoapp.core.notification.PushNotificationHelper.ensureChannel(
+            context,
+            PLUGIN_NOTIFICATION_CHANNEL_ID,
+            when (Strings.lang) {
+                com.webtoapp.core.i18n.AppLanguage.CHINESE -> "插件通知"
+                com.webtoapp.core.i18n.AppLanguage.ENGLISH -> "Plugin notifications"
+                com.webtoapp.core.i18n.AppLanguage.ARABIC -> "إشعارات الإضافات"
+                com.webtoapp.core.i18n.AppLanguage.PORTUGUESE -> "Notificações de plugins"
+                com.webtoapp.core.i18n.AppLanguage.SPANISH -> "Notificaciones de plugins"
+                com.webtoapp.core.i18n.AppLanguage.FRENCH -> "Notifications des plugins"
+                com.webtoapp.core.i18n.AppLanguage.GERMAN -> "Plugin-Benachrichtigungen"
+                com.webtoapp.core.i18n.AppLanguage.RUSSIAN -> "Уведомления плагинов"
+                com.webtoapp.core.i18n.AppLanguage.JAPANESE -> "プラグイン通知"
+                com.webtoapp.core.i18n.AppLanguage.KOREAN -> "플러그인 알림"
+            },
+            "Notifications posted by web plugins"
+        )
+        com.webtoapp.core.notification.PushNotificationHelper.show(
+            context = context,
+            channelId = PLUGIN_NOTIFICATION_CHANNEL_ID,
+            title = title,
+            body = body,
+            notificationId = ("plugin:$pluginId").hashCode()
+        )
+    }
+
+    private fun applyNormalProxy(
+        config: WebViewConfig,
+        dnsManager: com.webtoapp.core.dns.DnsManager,
+        hostsMappingCanApply: Boolean,
+        dohCanApplyViaLocalProxy: Boolean,
+        hostsMappingEnabled: Boolean
+    ) {
+        if (config.proxyMode != "NONE") {
+            LocalHttpHostMappingBridge.stop()
+            if (config.proxyMode != "STATIC") LocalHttpToSocksBridge.stop()
+            AntiCaptureProxy.clear()
+            AppLogger.d("WebViewManager", "Applying proxy: mode=${config.proxyMode}")
+
+            val proxyManager = PacProxyManager(context)
+            val proxyMode = config.proxyMode
+            val proxyHost = config.proxyHost
+            val proxyPort = config.proxyPort
+            val proxyType = config.proxyType
+            val pacUrl = config.pacUrl
+            val bypassRules = config.proxyBypassRules
+            proxyApplyJob?.cancel()
+            proxyApplyJob = proxyScope.launch {
+                try {
+                    proxyManager.applyProxy(
+                        proxyMode = proxyMode,
+                        staticProxyHost = proxyHost,
+                        staticProxyPort = proxyPort,
+                        staticProxyType = proxyType,
+                        pacUrl = pacUrl,
+                        bypassRules = bypassRules,
+                        username = config.proxyUsername,
+                        password = config.proxyPassword
+                    )
+                } catch (e: Exception) {
+                    AppLogger.e("WebViewManager", "Failed to apply proxy config", e)
+                }
+            }
+
+            GeckoViewEngine.applyProxyConfig(
+                ProxyConfig(
+                    mode = proxyMode,
+                    host = proxyHost,
+                    port = proxyPort,
+                    type = proxyType,
+                    pacUrl = pacUrl,
+                    username = config.proxyUsername,
+                    password = config.proxyPassword
+                )
+            )
+        } else {
+            proxyApplyJob?.cancel()
+            GeckoViewEngine.applyProxyConfig(
+                ProxyConfig(mode = "NONE")
+            )
+            if (hostsMappingCanApply || dohCanApplyViaLocalProxy) {
+                if (!LocalHttpHostMappingBridge.isRunning()) PacProxyManager(context).clearProxy()
+                val bridgePort = LocalHttpHostMappingBridge.start(
+                    config = LocalHttpHostMappingBridge.Config(
+                        mappings = if (hostsMappingCanApply) config.hostsMappings else emptyList(),
+                        dnsMode = config.dnsMode,
+                        dnsConfig = config.dnsConfig
+                    ),
+                    dnsManager = dnsManager
+                )
+                if (bridgePort > 0) {
+                    TranslateProxyRoute.useHttp("127.0.0.1", bridgePort)
+                    val bridgeMode = if (hostsMappingCanApply && dohCanApplyViaLocalProxy) {
+                        "hosts mapping + DoH"
+                    } else if (dohCanApplyViaLocalProxy) {
+                        "DoH"
+                    } else {
+                        "hosts mapping"
+                    }
+                    AppLogger.d("WebViewManager", "Applying $bridgeMode proxy on 127.0.0.1:$bridgePort")
+                    proxyApplyJob = proxyScope.launch {
+                        try {
+                            PacProxyManager(context).applyProxy(
+                                proxyMode = "STATIC",
+                                staticProxyHost = "127.0.0.1",
+                                staticProxyPort = bridgePort,
+                                staticProxyType = "HTTP",
+                                bypassRules = emptyList()
+                            )
+                        } catch (e: Exception) {
+                            AppLogger.e("WebViewManager", "Failed to apply local DNS/hosts proxy", e)
+                        }
+                    }
+                } else {
+                    PacProxyManager(context).clearProxy()
+                    AppLogger.w("WebViewManager", "Local DNS/hosts bridge failed to start")
+                }
+            } else {
+                PacProxyManager(context).clearProxy()
+                if (hostsMappingEnabled) {
+                    AppLogger.w("WebViewManager", "Hosts mapping skipped because proxyMode=${config.proxyMode}")
+                }
+                if (config.antiCapture) {
+                    AntiCaptureProxy.apply()
+                    AppLogger.i("WebViewManager", "Anti-capture enabled: forcing direct connection, ignoring system proxy")
+                } else {
+                    AntiCaptureProxy.clear()
+                }
+            }
+        }
+    }
+
+    private fun createWebViewClient(
+        config: WebViewConfig,
+        callbacks: WebViewCallbacks,
+        zoomPlan: PageZoomPlan,
+        proxyRequests: WebViewProxyRequests
+    ): WebViewClient {
+        val applyViewportMode = !zoomPlan.zoomActive
+        var diagPageStartTime = 0L
+        var diagRequestCount = 0
+        var diagBlockedCount = 0
+        var diagErrorCount = 0
+
+        return object : WebViewClient() {
+
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                request?.let {
+                    val url = it.url?.toString() ?: ""
+                    if (view != null) {
+                        WebViewStreamRoutes.intercept(view, it)?.let { response -> return response }
+                    }
+                    diagRequestCount++
+
+                    if (config.enableNotificationPolyfill) {
+                        WebNotificationBridge.intercept(context, url)?.let { bridged -> return bridged }
+                    }
+
+                    proxyRequests.record(it.url)
+
+                    if (com.webtoapp.core.extension.ExtensionResourceInterceptor.isChromeExtensionUrl(url)) {
+                        return com.webtoapp.core.extension.ExtensionResourceInterceptor.intercept(context, url)
+                    }
+
+                    val isHttp = url.startsWith("http://") || url.startsWith("https://")
+                    val hasExtensionRules = isHttp &&
+                        (com.webtoapp.core.extension.WebRequestBridge.hasRules() ||
+                            com.webtoapp.core.extension.DeclarativeNetRequestEngine.hasRules())
+                    var resourceType: String? = null
+                    if (hasExtensionRules) {
+                        val resType = inferResourceType(it, url)
+                        resourceType = resType
+                        val initiatorDomain = try { android.net.Uri.parse(currentMainFrameUrl ?: "").host ?: "" } catch (_: Exception) { "" }
+
+                        if (com.webtoapp.core.extension.WebRequestBridge.shouldBlock(url, resType)) {
+                            AppLogger.d("WebViewManager", "WebRequest extension blocked: $url")
+                            return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+                        }
+
+                        val dnrResult = com.webtoapp.core.extension.DeclarativeNetRequestEngine.evaluate(
+                            url = url,
+                            resourceType = resType,
+                            initiatorDomain = initiatorDomain,
+                            method = it.method ?: "GET"
+                        )
+                        if (dnrResult != null) {
+                            when (dnrResult.action) {
+                                com.webtoapp.core.extension.DeclarativeNetRequestEngine.ActionType.BLOCK -> {
+                                    AppLogger.d("WebViewManager", "DNR blocked: $url")
+                                    return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+                                }
+                                com.webtoapp.core.extension.DeclarativeNetRequestEngine.ActionType.REDIRECT -> {
+
+                                    AppLogger.d("WebViewManager", "DNR redirect: $url -> ${dnrResult.redirectUrl}")
+                                }
+                                com.webtoapp.core.extension.DeclarativeNetRequestEngine.ActionType.ALLOW,
+                                com.webtoapp.core.extension.DeclarativeNetRequestEngine.ActionType.ALLOW_ALL_REQUESTS -> {
+
+                                    return super.shouldInterceptRequest(view, request)
+                                }
+                                else -> {  }
+                            }
+                        }
+
+                        if (com.webtoapp.core.extension.DeclarativeNetRequestEngine.hasModifyHeaderRules() &&
+                            (it.method ?: "GET").equals("GET", ignoreCase = true)) {
+                            val headerMods = com.webtoapp.core.extension.DeclarativeNetRequestEngine.collectHeaderModifications(
+                                url = url,
+                                resourceType = resType,
+                                initiatorDomain = initiatorDomain,
+                                method = it.method ?: "GET"
+                            )
+                            if (headerMods != null) {
+                                val modResp = refetchWithHeaderModifications(url, it.requestHeaders ?: emptyMap(), headerMods)
+                                if (modResp != null) return modResp
+                            }
+                        }
+                    }
+
+                    if (url.startsWith("https://localhost/__ext__/")) {
+                        val extResourcePath = url.removePrefix("https://localhost/__ext__/")
+
+                        val chromeExtUrl = "chrome-extension://$extResourcePath"
+                        return com.webtoapp.core.extension.ExtensionResourceInterceptor.intercept(context, chromeExtUrl)
+                    }
+
+                    if (url.startsWith("https://localhost/__local__/")) {
+                        val localPath = url.removePrefix("https://localhost/__local__/")
+                        AppLogger.d("WebViewManager", "Loading local resource: $localPath")
+
+                        return try {
+                            val file = java.io.File(localPath)
+                            if (file.exists() && file.isFile) {
+                                val mimeType = getMimeType(localPath)
+                                val inputStream = java.io.FileInputStream(file)
+                                WebResourceResponse(mimeType, "UTF-8", inputStream)
+                            } else {
+                                AppLogger.w("WebViewManager", "Local file not found: $localPath")
+                                null
+                            }
+                        } catch (e: Exception) {
+                            AppLogger.e("WebViewManager", "Error loading local resource: $localPath", e)
+                            null
+                        }
+                    }
+
+                    if (url.startsWith("file:///android_asset/")) {
+                        val assetPath = url.removePrefix("file:///android_asset/")
+                        return loadEncryptedAsset(assetPath)
+                    }
+
+                    if (config.staticAssetPackEnabled && isHttp && !it.isForMainFrame) {
+                        resolveStaticPackAsset(url, config)?.let { response -> return response }
+                    }
+
+                    if (adBlocker?.isEnabled() == true && !(isHttp && isCaptchaServiceRequest(url))) {
+                        val isThirdParty = isHttp && isThirdPartySubResourceRequest(it, url)
+                        if (!(isThirdParty && isMapTileRequest(url))) {
+                            val adResType = resourceType ?: inferResourceType(it, url)
+                            val pageHost = extractHostFromUrl(currentMainFrameUrl)
+                            if (adBlocker.shouldBlock(url, pageHost, adResType, isThirdParty)) {
+                                diagBlockedCount++
+                                AppLogger.d("WebViewManager", "Ad blocked [${if (isThirdParty) "3P" else "1P"}/$adResType]: ${url.take(80)}")
+                                return adBlocker.createEmptyResponse(adResType)
+                            }
+                        }
+                    }
+
+                    if (LegacyProxyFetchBridge.isActive()) {
+                        LegacyProxyFetchBridge.intercept(
+                            url = url,
+                            method = it.method,
+                            requestHeaders = it.requestHeaders ?: emptyMap()
+                        )?.let { proxied -> return proxied }
+                    }
+                }
+
+                if (view != null && request != null) {
+                    localResourceServers[view]?.let { server ->
+                        try {
+                            server.openDirectResource(request, currentMainFrameUrl)?.let { return it }
+                        } catch (e: Exception) {
+                            AppLogger.d("WebViewManager", "Direct bundled resource unavailable: ${e.message}")
+                        }
+                    }
+                }
+                return super.shouldInterceptRequest(view, request)
+            }
+
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): Boolean {
+                val uri = request?.url ?: return false
+                val handled = handleNavigation(view, request, uri.toString())
+                if (!handled) proxyRequests.record(uri)
+                return handled
+            }
+
+            private fun handleNavigation(view: WebView?, request: WebResourceRequest, url: String): Boolean {
+                val isUserGesture = request.hasGesture()
+                if (handleSpecialUrl(url, view, callbacks)) return true
+                if (request.isForMainFrame) {
+                    AppLogger.d("WebViewManager", "Main-frame navigation request: $url")
+                }
+
+                if (currentConfig?.decodeBase64DeepLinks == true) {
+                    val mode = currentConfig?.decodeBase64Mode
+                        ?: com.webtoapp.data.model.Base64DeepLinkMode.GESTURE_ONLY
+                    val shouldTry = when (mode) {
+                        com.webtoapp.data.model.Base64DeepLinkMode.GESTURE_ONLY -> isUserGesture
+                        com.webtoapp.data.model.Base64DeepLinkMode.ALWAYS -> true
+                    }
+                    if (shouldTry) {
+                        val decoded = tryDecodeBase64DeepLink(url)
+                        if (decoded != null && handleSpecialUrl(decoded, view, callbacks)) {
+                            return true
+                        }
+                    }
+                }
+
+                val documentDownload = request.isForMainFrame && config.downloadEnabled &&
+                    DocumentDownloadPolicy.isUnrenderableDocumentUrl(url)
+                val githubReleaseDownload = documentDownload && request.method == "GET" &&
+                    DocumentDownloadPolicy.isGitHubReleaseAssetUrl(url)
+
+                if (!githubReleaseDownload && request.isForMainFrame && isOAuthServiceRequest(url)) {
+                    AppLogger.d("WebViewManager", "Keeping OAuth navigation in-app: $url")
+                    return false
+                }
+
+                if (config.openTappedLinksInBrowser && !githubReleaseDownload &&
+                    BrowserLinkHandoff.isTappedNavigation(request, isUserGesture) &&
+                    BrowserLinkHandoff.canOpen(url, view?.url)
+                ) {
+                    if ((view as? WtaWebView)?.lastInputWasPrimed == true || BrowserLinkHandoff.open(context, url)) return true
+                }
+
+                if (!config.openTappedLinksInBrowser && !githubReleaseDownload &&
+                    config.openExternalLinks && isExternalUrl(url, view?.url)
+                ) {
+                    if (isLocalAppUrl(view?.url) && !isUserGesture) {
+                        return false
+                    }
+                    callbacks.onExternalLink(url)
+                    return true
+                }
+
+                if (documentDownload) {
+                    AppLogger.d("WebViewManager", "Intercepting unrenderable document as download: $url")
+                    noteDownloadInterceptedUrl(url)
+                    callbacks.onDownloadStart(
+                        url,
+                        view?.settings?.userAgentString ?: "",
+                        "",
+                        DocumentDownloadPolicy.mimeTypeFor(url),
+                        -1L,
+                        WebDownloadReferrer.fromPage(
+                            url,
+                            request.requestHeaders?.entries?.firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value
+                                ?: view?.url
+                        )
+                    )
+                    return true
+                }
+
+                return false
+            }
+
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                (view as? WtaWebView)?.logins?.started(url)
+                if (view is WtaWebView) view.pageZoomCorrection = zoomPlan.preciseZoom?.let(::PageZoomCorrection)
+                if (!url.isNullOrBlank() && url != "about:blank" && url != currentMainFrameUrl) {
+                    rememberMainFrameReferer(currentMainFrameUrl)
+                }
+                currentMainFrameUrl = url
+                if (view != null) WebViewStreamRoutes.onPageStarted(view, url.orEmpty())
+                proxyRequests.record(url?.let(Uri::parse))
+                view?.let {
+                    tappedPopupHandoffs[it]?.clear()
+                    speechBridges[it]?.onPageStarted(it)
+                    userscriptInjectionState.remove(it)
+                    pagePhaseExecutionState.remove(it)
+                }
+                url?.let { pluginSession?.onUrlChanged(it) }
+
+                if (view != null && url != null && !thirdPartyCookiesForceEnabled &&
+                    (isOAuthServiceRequest(url) || isCaptchaServiceRequest(url))
+                ) {
+                    thirdPartyCookiesForceEnabled = true
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(view, true)
+                    AppLogger.d("WebViewManager", "Third-party cookies enabled for auth/challenge flow: $url")
+                }
+
+                view?.let { wv ->
+                    if (currentConfig?.backgroundMediaPlayback == true) {
+                        (wv as? WtaWebView)?.ensureBackgroundInterface()
+                        wv.evaluateJavascript(BackgroundMediaScript.INSTALL, null)
+                    }
+                    if (currentConfig?.enableShareBridge == true) {
+                        wv.evaluateJavascript(ShareBridgeScript.INSTALL, null)
+                    }
+                    try {
+                        val list = wv.copyBackForwardList()
+                        val currentIndex = list.currentIndex
+                        if (previousHistoryIndex >= 0 && currentIndex < previousHistoryIndex) {
+                            isNavigatingBack = true
+                        }
+                        previousHistoryIndex = currentIndex
+                    } catch (e: Exception) {
+
+                    }
+                }
+
+                diagPageStartTime = System.currentTimeMillis()
+                diagRequestCount = 0
+                diagBlockedCount = 0
+                diagErrorCount = 0
+
+                if (url != null && adBlocker?.isEnabled() == true) {
+                    extractHostFromUrl(url)?.let { host ->
+                        proxyScope.launch(Dispatchers.IO) { adBlocker.getCosmeticPayloadJson(host) }
+                    }
+                }
+
+                if (view != null) {
+
+                }
+                callbacks.onPageStarted(url)
+
+                lastFailedUrl = null
+
+                if (url != null && url != fileRetryUrl) {
+                    fileRetryCount = 0
+                    fileRetryUrl = null
+                }
+                if (url != null && url != loopbackMainFrameRetryUrl) {
+                    cancelLoopbackMainFrameRetry()
+                }
+
+                if (view != null) {
+                    scheduleFailoverTimeoutIfNeeded(view, config, url)
+                }
+
+
+                val isBack = isNavigatingBack
+
+                view?.let { wv ->
+                    com.webtoapp.core.appearance.BrowserDisguiseEngine.injectOnPageStarted(
+                        webView = wv,
+                        url = url,
+                        disguiseConfig = cachedBrowserDisguiseConfig,
+                        cachedDisguiseJs = cachedBrowserDisguiseJs,
+                        enableDiagnostic = false
+                    )
+                }
+
+                cachedKernelFlavorJs?.let { flavorJs ->
+                    view?.evaluateJavascript(flavorJs, null)
+                }
+
+                if (config.enableCloudflareCompat) {
+                    val shouldInject = when (config.cloudflareCompatMode) {
+                        com.webtoapp.data.model.CloudflareCompatMode.ALWAYS_ON -> true
+                        com.webtoapp.data.model.CloudflareCompatMode.AUTO_DETECT ->
+                            CloudflareCompat.isCloudflareChallenge(url) ||
+                                CloudflareCompat.hasCloudflareSignal(url)
+                    }
+                    if (shouldInject) {
+                        view?.let { wv -> CloudflareCompat.injectCompat(wv, url) }
+                    }
+                }
+
+                if (config.enableKernelDisguise &&
+                    config.kernelDisguiseLevel != com.webtoapp.data.model.KernelDisguiseLevel.BASIC) {
+                    val kernelLevel = when (config.kernelDisguiseLevel) {
+                        com.webtoapp.data.model.KernelDisguiseLevel.BASIC ->
+                            com.webtoapp.core.kernel.BrowserKernel.Level.BASIC
+                        com.webtoapp.data.model.KernelDisguiseLevel.STANDARD ->
+                            com.webtoapp.core.kernel.BrowserKernel.Level.STANDARD
+                        com.webtoapp.data.model.KernelDisguiseLevel.DEEP ->
+                            com.webtoapp.core.kernel.BrowserKernel.Level.DEEP
+                    }
+                    view?.let { com.webtoapp.core.kernel.BrowserKernel.injectKernelJs(it, kernelLevel) }
+                }
+
+                val startBatch = StringBuilder()
+                if (config.javaScriptEnabled) {
+                    startBatch.append("try{").append(SafeAreaInsetsBridge.DOCUMENT_START_SCRIPT)
+                        .append("}catch(e){};\n")
+                }
+                if (config.enableClipboardPolyfill) {
+                    startBatch.append("try{").append(BrowserCompatibilityScripts.CLIPBOARD_POLYFILL_JS).append("}catch(e){};\n")
+                }
+
+                if (config.geolocationEnabled) {
+                    startBatch.append("try{").append(GeolocationBridge.getShimScript()).append("}catch(e){};\n")
+                }
+
+                view?.let { AudioUnlockInjector.inject(it) }
+
+                if (config.enableNotificationPolyfill) {
+                    WebNotificationBridge.install(context)
+                    view?.let { injectNotificationPolyfill(it) }
+                }
+
+                view?.let { injectPrivateNetworkApiBridgeFallback(it, url) }
+
+                if (config.enableScrollMemory) {
+                    startBatch.append("try{").append(ScrollMemoryScript.INSTALL).append("}catch(e){};\n")
+                }
+
+                if (config.javaScriptEnabled) {
+                    startBatch.append("try{").append(VideoElementFit.SCRIPT).append("}catch(e){};\n")
+                    startBatch.append("try{").append(WasmStreamCompat.SCRIPT).append("}catch(e){};\n")
+                }
+
+                if (applyViewportMode && config.viewportMode == com.webtoapp.data.model.ViewportMode.FIT_SCREEN) {
+                    startBatch.append("try{").append(VIEWPORT_FIT_SCREEN_JS).append("}catch(e){};\n")
+                } else if (applyViewportMode && config.viewportMode == com.webtoapp.data.model.ViewportMode.CUSTOM) {
+                    val customWidth = config.customViewportWidth.coerceIn(320, 3840)
+                    val customJs = VIEWPORT_CUSTOM_JS.replace("CUSTOM_WIDTH_PLACEHOLDER", customWidth.toString())
+                    startBatch.append("try{").append(customJs).append("}catch(e){};\n")
+                }
+
+                if (startBatch.isNotEmpty()) {
+                    view?.evaluateJavascript(startBatch.toString(), null)
+                }
+
+                view?.let { injectScripts(it, config.injectScripts, ScriptRunTime.DOCUMENT_START, url) }
+            }
+
+            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                super.onPageCommitVisible(view, url)
+                (view as? WtaWebView)?.logins?.committed(url)
+                if (view is WtaWebView && view.url == url) view.pageZoomCorrection?.onVisible(view)
+                currentMainFrameUrl = url ?: currentMainFrameUrl
+
+                val elapsed = System.currentTimeMillis() - diagPageStartTime
+                AppLogger.d("WebViewManager", "Page commit visible: +${elapsed}ms blocked=$diagBlockedCount")
+                callbacks.onPageCommitVisible(url)
+
+                if (view != null) cancelFailoverTimeout(view)
+
+                if (isNavigatingBack) {
+                    view?.evaluateJavascript(SCROLL_RESTORE_JS, null)
+                }
+
+                if (config.primeUserActivation &&
+                    config.primeUserActivationTiming == com.webtoapp.data.model.PrimeUserActivationTiming.ON_FIRST_VISIBLE &&
+                    view != null
+                ) {
+                    primeUserActivationIfNeeded(view, config.primeUserActivationMode)
+                }
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                (view as? WtaWebView)?.logins?.history(url)
+
+                callbacks.onUrlChanged(view, url)
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                if (view is WtaWebView && view.url == url) view.pageZoomCorrection?.onVisible(view)
+                view?.let { speechBridges[it]?.injectFallback(it) }
+                currentMainFrameUrl = url ?: currentMainFrameUrl
+                val elapsed = System.currentTimeMillis() - diagPageStartTime
+                AppLogger.d("WebViewManager", "Page finished: +${elapsed}ms blocked=$diagBlockedCount errors=$diagErrorCount")
+
+                if (url != null && url.startsWith("file://")) {
+                    fileRetryCount = 0
+                    fileRetryUrl = null
+                }
+
+                if (url != null && isLocalRuntimeUrl(url) && diagErrorCount == 0) {
+                    cancelLoopbackMainFrameRetry()
+                }
+
+                if (view != null) cancelFailoverTimeout(view)
+
+                val currentUrl = url ?: view?.url
+                val endPhaseKey = buildPagePhaseExecutionKey(currentUrl, ScriptRunTime.DOCUMENT_END)
+                val idlePhaseKey = buildPagePhaseExecutionKey(currentUrl, ScriptRunTime.DOCUMENT_IDLE)
+                val shouldRunDocumentEnd = view != null && markPagePhaseExecuted(view, endPhaseKey)
+                val shouldRunDocumentIdle = view != null && markPagePhaseExecuted(view, idlePhaseKey)
+
+                if (!shouldRunDocumentEnd) {
+                    AppLogger.d("WebViewManager", "Skip duplicate DOCUMENT_END processing for: $currentUrl")
+                    return
+                }
+
+                view?.let { injectScripts(it, config.injectScripts, ScriptRunTime.DOCUMENT_END, url) }
+
+                if (applyViewportMode && config.viewportMode == com.webtoapp.data.model.ViewportMode.FIT_SCREEN) {
+
+                    view?.evaluateJavascript("window.__wtaViewportFitApplied=false;\n$VIEWPORT_FIT_SCREEN_JS", null)
+                } else if (applyViewportMode && config.viewportMode == com.webtoapp.data.model.ViewportMode.CUSTOM) {
+                    val customWidth = config.customViewportWidth.coerceIn(320, 3840)
+                    val customJs = VIEWPORT_CUSTOM_JS.replace("CUSTOM_WIDTH_PLACEHOLDER", customWidth.toString())
+                    view?.evaluateJavascript("window.__wtaViewportCustomApplied=false;\n$customJs", null)
+                }
+
+                if (view != null && url != null && (url.startsWith("http://") || url.startsWith("https://")) &&
+                    config.javaScriptEnabled && config.enableImageRepair &&
+                    !documentScripts.contains(view, DocumentScript.IMAGE_REPAIR)
+                ) {
+                    view.evaluateJavascript(IMAGE_REPAIR_JS, null)
+                }
+                if (view != null) finishSelectionColor(view, config)
+                callbacks.onPageFinished(url)
+
+                if (config.primeUserActivation &&
+                    config.primeUserActivationTiming == com.webtoapp.data.model.PrimeUserActivationTiming.ON_PAGE_FINISHED &&
+                    view != null
+                ) {
+                    primeUserActivationIfNeeded(view, config.primeUserActivationMode)
+                }
+
+                if (config.enableKernelDisguise &&
+                    config.kernelDisguiseLevel == com.webtoapp.data.model.KernelDisguiseLevel.DEEP &&
+                    view != null
+                ) {
+                    com.webtoapp.core.kernel.BrowserKernel.injectKernelJs(
+                        view,
+                        com.webtoapp.core.kernel.BrowserKernel.Level.DEEP
+                    )
+                }
+
+                if (config.enableScrollMemory) {
+                    view?.evaluateJavascript(SCROLL_RESTORE_JS, null)
+                }
+
+                isNavigatingBack = false
+
+                if (adBlocker?.isEnabled() == true && view != null && url != null) {
+                    view.postDelayed({
+                        if (view.url == url) {
+                            val pageHost = extractHostFromUrl(url) ?: ""
+                            if (pageHost.isNotEmpty()) {
+                                val payload = adBlocker.getCosmeticPayloadJson(pageHost)
+                                if (payload.isNotEmpty()) {
+                                    view.evaluateJavascript("$COSMETIC_APPLY_JS($payload)", null)
+                                    AppLogger.d("WebViewManager", "DOCUMENT_END cosmetic observer injected for: $pageHost")
+                                }
+                            }
+                        }
+                    }, 200)
+                }
+
+                val finishedUrl = url
+                if (shouldRunDocumentIdle) {
+                    view?.postDelayed({
+                        if (view.url == finishedUrl) {
+                            injectScripts(view, config.injectScripts, ScriptRunTime.DOCUMENT_IDLE, view.url)
+                        }
+                    }, 500)
+                } else {
+                    AppLogger.d("WebViewManager", "Skip duplicate DOCUMENT_IDLE processing for: $finishedUrl")
+                }
+
+                if (config.performanceOptimization) {
+                    view?.postDelayed({
+                        if (view.url == finishedUrl) {
+                            val perfScript = com.webtoapp.core.linux.PerformanceOptimizer.generatePerformanceScript()
+                            view.evaluateJavascript(perfScript, null)
+                            AppLogger.d("WebViewManager", "Performance optimization script injected")
+                        }
+                    }, 300)
+                }
+
+                if (config.pwaOfflineEnabled) {
+                    view?.postDelayed({
+                        if (view.url == finishedUrl) {
+                            val pageUrl = view.url.orEmpty()
+                            if (pageUrl.startsWith("file://") || pageUrl.startsWith("content://")) {
+                                AppLogger.i("WebViewManager", "PWA offline skipped: service workers cannot register on $pageUrl")
+                            } else {
+                                val strategy = try {
+                                    PwaOfflineSupport.CacheStrategy.valueOf(config.pwaOfflineStrategy)
+                                } catch (_: Exception) {
+                                    PwaOfflineSupport.CacheStrategy.NETWORK_FIRST
+                                }
+                                val offlineConfig = PwaOfflineSupport.OfflineConfig(
+                                    enabled = true,
+                                    strategy = strategy
+                                )
+                                PwaOfflineSupport.injectServiceWorker(view, offlineConfig)
+                            }
+                        }
+                    }, 800)
+                }
+
+                view?.removeCallbacks(cookieFlushRunnable)
+                if (config.enableCookiePersistence) {
+                    view?.postDelayed(cookieFlushRunnable, 3000)
+                }
+
+                view?.requestFocus()
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                if (request?.isForMainFrame == true) (view as? WtaWebView)?.logins?.failed()
+                val errUrl = request?.url?.toString() ?: "unknown"
+                val errCode = error?.errorCode ?: -1
+                val errDesc = error?.description?.toString() ?: "unknown"
+                val isMain = request?.isForMainFrame == true
+                val normalizedErrDesc = normalizeNetworkErrorDescription(errDesc)
+                val shouldSuppressDefaultHandling = isMain && view != null && errUrl != "unknown" && errUrl != "about:blank" && (
+                    (upgradeInsecureHttpUrl(errUrl) != null && isCleartextBlockedError(errCode, errDesc, normalizedErrDesc)) ||
+                        shouldRetryLoopbackMainFrameRequest(errUrl, errCode, errDesc, normalizedErrDesc)
+                    )
+                if (!shouldSuppressDefaultHandling) {
+                    super.onReceivedError(view, request, error)
+                }
+                diagErrorCount++
+                AppLogger.d(
+                    "WebViewManager",
+                    "Load error [${if (isMain) "main" else "sub"}] code=$errCode desc=$errDesc url=$errUrl"
+                )
+                if (request?.isForMainFrame == true) {
+                    val errorCode = error?.errorCode ?: -1
+                    val rawDescription = error?.description?.toString() ?: "Unknown error"
+                    val description = normalizeNetworkErrorDescription(rawDescription)
+                    val failedUrl = request.url?.toString()
+
+                    if (failedUrl == null || failedUrl == "about:blank") return
+
+                    if (view != null) {
+                        val upgradedUrl = upgradeInsecureHttpUrl(failedUrl)
+                        if (upgradedUrl != null && isCleartextBlockedError(errorCode, rawDescription, description)) {
+                            AppLogger.d(
+                                "WebViewManager",
+                                "Auto-recover from cleartext block: $failedUrl -> $upgradedUrl"
+                            )
+                            view.loadUrl(upgradedUrl)
+                            return
+                        }
+                    }
+
+                    val authorizationCallback = HttpErrorPolicy.isAuthorizationCallback(failedUrl)
+                    if (view != null && !authorizationCallback &&
+                        shouldRetryLoopbackMainFrameRequest(failedUrl, errorCode, rawDescription, description)
+                    ) {
+                        val isSameRetry = failedUrl == loopbackMainFrameRetryUrl
+                        val currentRetry = if (isSameRetry) loopbackMainFrameRetryCount else 0
+                        if (currentRetry < LOOPBACK_MAIN_FRAME_MAX_RETRIES) {
+                            if (!reloadBreaker.noteAutoReload(failedUrl)) {
+                                AppLogger.w(
+                                    "WebViewManager",
+                                    "Loopback auto-retry circuit breaker tripped, showing error instead: $failedUrl"
+                                )
+                            } else {
+                                loopbackMainFrameRetryRunnable?.let { view.removeCallbacks(it) }
+
+                                loopbackMainFrameRetryUrl = failedUrl
+                                loopbackMainFrameRetryCount = currentRetry + 1
+                                loopbackMainFrameRetryPending = true
+                                loopbackMainFrameRetryView = view
+                                AppLogger.i(
+                                    "WebViewManager",
+                                    "Loopback main-frame load failed (code=$errorCode, desc=$rawDescription), auto-retry ${loopbackMainFrameRetryCount}/$LOOPBACK_MAIN_FRAME_MAX_RETRIES after ${LOOPBACK_MAIN_FRAME_RETRY_DELAY_MS}ms: $failedUrl"
+                                )
+                                val retryRunnable = Runnable {
+                                    val currentUrl = view.url
+                                    if (currentUrl == null || currentUrl == "about:blank" || currentUrl == failedUrl || currentMainFrameUrl == failedUrl) {
+                                        AppLogger.d("WebViewManager", "Retrying loopback main-frame request: $failedUrl")
+                                        view.loadUrl(failedUrl)
+                                    } else {
+                                        AppLogger.d(
+                                            "WebViewManager",
+                                            "Skip loopback auto-retry because WebView navigated away: current=$currentUrl, failed=$failedUrl"
+                                        )
+                                    }
+
+                                    loopbackMainFrameRetryRunnable = null
+                                }
+                                loopbackMainFrameRetryRunnable = retryRunnable
+                                view.postDelayed(retryRunnable, LOOPBACK_MAIN_FRAME_RETRY_DELAY_MS)
+                                return
+                            }
+                        } else {
+                            AppLogger.w(
+                                "WebViewManager",
+                                "Loopback main-frame load failed after $LOOPBACK_MAIN_FRAME_MAX_RETRIES retries: $failedUrl"
+                            )
+                            cancelLoopbackMainFrameRetry()
+                        }
+                    }
+
+                    if (view != null) {
+                        maybeRequestLocalNetworkPermission(view, failedUrl, rawDescription)
+                    }
+
+                    if (view != null && failedUrl.startsWith("file://")) {
+                        val isSameRetry = failedUrl == fileRetryUrl
+                        val currentRetry = if (isSameRetry) fileRetryCount else 0
+                        if (currentRetry < FILE_MAX_RETRIES) {
+                            if (!reloadBreaker.noteAutoReload(failedUrl)) {
+                                AppLogger.w(
+                                    "WebViewManager",
+                                    "file:// auto-retry circuit breaker tripped, showing error instead: $failedUrl"
+                                )
+                            } else {
+                                fileRetryUrl = failedUrl
+                                fileRetryCount = currentRetry + 1
+                                AppLogger.d(
+                                    "WebViewManager",
+                                    "file:// load failed (code=$errorCode, desc=$rawDescription), auto-retry ${fileRetryCount}/$FILE_MAX_RETRIES after ${FILE_RETRY_DELAY_MS}ms: $failedUrl"
+                                )
+                                view.postDelayed({
+                                    view.loadUrl(failedUrl)
+                                }, FILE_RETRY_DELAY_MS)
+                                return
+                            }
+                        } else {
+                            AppLogger.w(
+                                "WebViewManager",
+                                "file:// load failed after $FILE_MAX_RETRIES retries: $failedUrl"
+                            )
+
+                            fileRetryCount = 0
+                            fileRetryUrl = null
+                        }
+                    }
+
+                    if (view != null &&
+                        !authorizationCallback &&
+                        !isLocalRuntimeUrl(failedUrl) &&
+                        !wasRecentlyInterceptedForDownload(failedUrl) &&
+                        offlineNavigationRetry.shouldSilentRetry(
+                            failedUrl,
+                            errorCode,
+                            rawDescription,
+                            context.isNetworkAvailable()
+                        ) &&
+                        reloadBreaker.noteAutoReload(failedUrl)
+                    ) {
+                        AppLogger.i(
+                            "WebViewManager",
+                            "Main-frame network error (code=$errorCode, desc=$rawDescription), retrying once before the error page: $failedUrl"
+                        )
+                        view.loadUrl("about:blank")
+                        view.postDelayed({
+                            val currentUrl = view.url
+                            if (currentUrl == null || currentUrl == "about:blank" || currentUrl == failedUrl || currentMainFrameUrl == failedUrl) {
+                                view.loadUrl(failedUrl)
+                            }
+                        }, OFFLINE_NAVIGATION_RETRY_DELAY_MS)
+                        return
+                    }
+
+                    if (view != null && config.failoverEnabled && config.failoverTriggers.networkError) {
+                        if (advanceFailover(view, config, reason = "NET_ERR_$errorCode", failedUrl = failedUrl)) {
+                            return
+                        }
+                    }
+
+                    val tlsFailure = TlsFailure.fromLoadError(errorCode, rawDescription)
+                    if (tlsFailure != null) {
+                        if (config.errorPageConfig.showSslErrorUi) callbacks.onSslError(tlsFailure.message())
+                        return
+                    }
+
+                    if (!config.errorPageConfig.showNetworkErrorUi) {
+                        AppLogger.d("WebViewManager", "Network error UI suppressed by config: code=$errorCode")
+                        return
+                    }
+
+                    val manager = errorPageManager
+                    if (manager != null && view != null) {
+                        val errorHtml = manager.generateErrorPage(errorCode, description, rawDescription, failedUrl)
+                        if (errorHtml != null) {
+                            lastFailedUrl = failedUrl
+                            val settings = view.settings
+                            val savedAllowFileAccess = settings.allowFileAccess
+                            if (!savedAllowFileAccess) {
+                                settings.allowFileAccess = true
+                            }
+                            view.loadDataWithBaseURL("file:///", errorHtml, "text/html", "UTF-8", failedUrl)
+                            if (!savedAllowFileAccess) {
+                                view.post { settings.allowFileAccess = false }
+                            }
+                            AppLogger.d("WebViewManager", "Custom error page loaded for: $failedUrl")
+
+                            callbacks.onError(errorCode, description)
+                            return
+                        }
+                    }
+
+                    callbacks.onError(errorCode, description)
+                }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?
+            ) {
+                super.onReceivedHttpError(view, request, errorResponse)
+                if (request?.isForMainFrame == true) {
+                    val statusCode = errorResponse?.statusCode ?: -1
+                    val reasonPhrase = errorResponse?.reasonPhrase
+                    val reason = reasonPhrase?.takeIf { it.isNotBlank() } ?: "HTTP Error"
+                    val failedUrl = request.url?.toString()
+                    val description = HttpErrorPolicy.describe(statusCode, reasonPhrase)
+                    AppLogger.w("WebViewManager", "Main-frame HTTP error: url=$failedUrl code=$statusCode reason=$reason")
+                    if (HttpErrorPolicy.shouldPreserveDocument(
+                            statusCode, request.method, failedUrl, errorResponse?.responseHeaders, errorResponse?.mimeType
+                        )
+                    ) {
+                        if (view != null) cancelFailoverTimeout(view)
+                        return
+                    }
+                    (view as? WtaWebView)?.logins?.failed()
+                    val isCloudflareResponse = HttpErrorPolicy.keepsServerResponse(
+                        statusCode = statusCode,
+                        url = failedUrl,
+                        reasonPhrase = reason,
+                        responseHeaders = errorResponse?.responseHeaders
+                    )
+
+                    if (view != null && failedUrl != null && failedUrl != "about:blank" && config.failoverEnabled) {
+                        val triggers = config.failoverTriggers
+                        val matches5xx = triggers.http5xx && statusCode in 500..599
+
+                        val matches4xx = triggers.http4xx && statusCode in 400..499
+                        if (matches5xx || matches4xx) {
+                            val tag = if (matches5xx) "HTTP_5xx_$statusCode" else "HTTP_4xx_$statusCode"
+                            if (advanceFailover(view, config, reason = tag, failedUrl = failedUrl)) {
+                                return
+                            }
+                        }
+                    }
+
+                    if (!HttpErrorPolicy.errorUiEnabled(config.errorPageConfig, statusCode)) {
+                        AppLogger.d("WebViewManager", "HTTP error UI suppressed by config: code=$statusCode")
+                        return
+                    }
+
+                    if (!isCloudflareResponse &&
+                        view != null &&
+                        failedUrl != null &&
+                        mainFrameHttpRetry.shouldSilentRetry(failedUrl, statusCode, request.method)
+                    ) {
+                        val headers = mainFrameHttpRetryHeaders(failedUrl, mainFrameRefererUrl)
+                        AppLogger.w(
+                            "WebViewManager",
+                            "Silent retry main-frame HTTP 403: $failedUrl referer=${headers["Referer"] ?: "(none)"}"
+                        )
+                        view.post {
+                            try {
+                                view.stopLoading()
+                                if (headers.isEmpty()) view.loadUrl(failedUrl) else view.loadUrl(failedUrl, headers)
+                            } catch (e: Exception) {
+                                AppLogger.w("WebViewManager", "Silent HTTP 403 retry failed: $failedUrl", e)
+                            }
+                        }
+                        return
+                    }
+
+                    val manager = errorPageManager
+                    val routerErrorBody = if (statusCode in 500..599) {
+                        extractRouterErrorBody(errorResponse)
+                    } else null
+                    if (routerErrorBody != null && view != null && failedUrl != null) {
+                        lastFailedUrl = failedUrl
+                        view.loadDataWithBaseURL(failedUrl, routerErrorBody, "text/html", "UTF-8", failedUrl)
+                        AppLogger.d("WebViewManager", "Router 5xx diagnostic body shown for: $failedUrl, code=$statusCode")
+                        callbacks.onError(statusCode, description)
+                        return
+                    }
+                    if (!isCloudflareResponse && manager != null && view != null && failedUrl != null && failedUrl != "about:blank") {
+                        val errorHtml = manager.generateHttpErrorPage(statusCode, description, failedUrl, request.method)
+                        if (errorHtml != null) {
+                            lastFailedUrl = failedUrl
+                            val settings = view.settings
+                            val savedAllowFileAccess = settings.allowFileAccess
+                            if (!savedAllowFileAccess) {
+                                settings.allowFileAccess = true
+                            }
+                            view.loadDataWithBaseURL("file:///", errorHtml, "text/html", "UTF-8", failedUrl)
+                            if (!savedAllowFileAccess) {
+                                view.post { settings.allowFileAccess = false }
+                            }
+                            AppLogger.d("WebViewManager", "Custom HTTP error page loaded for: $failedUrl, code=$statusCode")
+                            callbacks.onError(statusCode, description)
+                            return
+                        }
+                    }
+
+                    if (isCloudflareResponse) {
+                        AppLogger.d("WebViewManager", "Keeping Cloudflare HTTP response visible for: $failedUrl")
+                        if (config.enableCloudflareCompat) {
+                            view?.let { CloudflareCompat.injectCompat(it, failedUrl) }
+                        }
+                    }
+                    callbacks.onError(statusCode, description)
+                }
+            }
+
+            override fun onReceivedSslError(
+                view: WebView?,
+                handler: SslErrorHandler?,
+                error: android.net.http.SslError?
+            ) {
+                (view as? WtaWebView)?.logins?.failed()
+                val errorUrl = error?.url
+
+                val isMainFrameSslError = if (errorUrl != null && currentMainFrameUrl != null) {
+                    val errorHost = extractHostFromUrl(errorUrl)
+                    val mainHost = extractHostFromUrl(currentMainFrameUrl)
+
+                    errorHost != null && (errorHost == mainHost || currentMainFrameUrl == "about:blank")
+                } else {
+
+                    true
+                }
+
+                if (TlsMitmBridge.isRunning() && isMitmSslError(error)) {
+                    AppLogger.d("WebViewManager", "Proceeding with MITM TLS certificate for: $errorUrl")
+                    handler?.proceed()
+                    return
+                }
+
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N && error != null &&
+                    error.primaryError == android.net.http.SslError.SSL_UNTRUSTED) {
+                    runCatching { CustomCaTrustStore.init(context) }
+                    if (CustomCaTrustStore.hasAnchors()) {
+                        val trustedCert = extractServerCert(error)
+                        if (trustedCert != null &&
+                            runCatching { CustomCaTrustStore.isServerCertTrusted(trustedCert) }
+                                .getOrDefault(false)) {
+                            AppLogger.i(
+                                "WebViewManager",
+                                "Proceeding with custom-CA-trusted certificate for: $errorUrl " +
+                                    "(subject=${trustedCert.subjectX500Principal})"
+                            )
+                            handler?.proceed()
+                            return
+                        }
+                    }
+                }
+
+                if (config.errorPageConfig.ignoreSslErrors) {
+                    AppLogger.w(
+                        "WebViewManager",
+                        "Proceeding past SSL certificate error (ignoreSslErrors enabled): " +
+                            "$errorUrl primaryError=${error?.primaryError} mainFrame=$isMainFrameSslError"
+                    )
+                    handler?.proceed()
+                    return
+                }
+
+                if (!isMainFrameSslError) {
+
+                    handler?.cancel()
+                    AppLogger.d("WebViewManager", "Sub-resource SSL error silently cancelled: $errorUrl")
+                    return
+                }
+
+                handler?.cancel()
+                if (config.errorPageConfig.showSslErrorUi) {
+                    val failure = TlsFailure.fromCertificateError(error)
+                    AppLogger.d("WebViewManager", "TLS certificate error: $failure, primaryError=${error?.primaryError}")
+                    callbacks.onSslError(failure.message())
+                } else {
+                    AppLogger.d("WebViewManager", "SSL error UI suppressed by config: $errorUrl")
+                }
+            }
+
+            override fun onReceivedClientCertRequest(
+                view: WebView?,
+                request: ClientCertRequest?
+            ) {
+                if (request == null) return
+                if (!config.clientCertificateAuthEnabled) {
+                    request.cancel()
+                    return
+                }
+
+                val activity = view?.context?.findActivity()
+                if (activity == null || activity.isFinishing || activity.isDestroyed) {
+                    AppLogger.w("WebViewManager", "Client certificate request ignored: no active Activity")
+                    request.ignore()
+                    return
+                }
+
+                activity.runOnUiThread {
+                    KeyChain.choosePrivateKeyAlias(
+                        activity,
+                        { alias ->
+                            if (alias == null) {
+                                view.post { request.cancel() }
+                                AppLogger.i(
+                                    "WebViewManager",
+                                    "Client certificate selection cancelled for ${request.host}:${request.port}"
+                                )
+                                return@choosePrivateKeyAlias
+                            }
+
+                            proxyScope.launch {
+                                val credentials = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val privateKey = KeyChain.getPrivateKey(context.applicationContext, alias)
+                                        val certificateChain = KeyChain.getCertificateChain(context.applicationContext, alias)
+                                        if (privateKey == null || certificateChain.isNullOrEmpty()) null
+                                        else privateKey to certificateChain
+                                    }.onFailure { error ->
+                                        AppLogger.e(
+                                            "WebViewManager",
+                                            "Failed to load selected client certificate alias",
+                                            error
+                                        )
+                                    }.getOrNull()
+                                }
+
+                                if (credentials == null) {
+                                    request.ignore()
+                                } else {
+                                    request.proceed(credentials.first, credentials.second)
+                                    AppLogger.i(
+                                        "WebViewManager",
+                                        "Client certificate supplied for ${request.host}:${request.port}"
+                                    )
+                                }
+                            }
+                        },
+                        request.keyTypes,
+                        request.principals,
+                        request.host,
+                        request.port,
+                        null
+                    )
+                }
+            }
+
+            override fun onReceivedHttpAuthRequest(
+                view: WebView?,
+                handler: HttpAuthHandler?,
+                host: String?,
+                realm: String?
+            ) {
+                if (handler == null || view == null) {
+                    super.onReceivedHttpAuthRequest(view, handler, host, realm)
+                    return
+                }
+
+                if (handler.useHttpAuthUsernamePassword()) {
+                    val credentials = view.getHttpAuthUsernamePassword(host ?: "", realm ?: "")
+                    if (credentials != null && credentials.size == 2) {
+                        handler.proceed(credentials[0], credentials[1])
+                        AppLogger.d("WebViewManager", "HTTP Auth: 使用缓存凭据 host=$host realm=$realm")
+                        return
+                    }
+                }
+
+                val activity = try {
+                    var ctx = view.context
+                    while (ctx is android.content.ContextWrapper) {
+                        if (ctx is android.app.Activity) break
+                        ctx = ctx.baseContext
+                    }
+                    ctx as? android.app.Activity
+                } catch (_: Exception) { null }
+
+                if (activity == null || activity.isFinishing || activity.isDestroyed) {
+                    handler.cancel()
+                    return
+                }
+
+                AppLogger.i("WebViewManager", "HTTP Auth 请求: host=$host realm=$realm")
+
+                activity.runOnUiThread {
+                    val dialogView = android.widget.LinearLayout(activity).apply {
+                        orientation = android.widget.LinearLayout.VERTICAL
+                        setPadding(64, 32, 64, 0)
+
+                        if (!realm.isNullOrBlank()) {
+                            addView(android.widget.TextView(activity).apply {
+                                text = realm
+                                setTextColor(android.graphics.Color.parseColor("#888888"))
+                                textSize = 13f
+                                setPadding(0, 0, 0, 24)
+                            })
+                        }
+
+                        addView(android.widget.EditText(activity).apply {
+                            tag = "auth_username"
+                            hint = com.webtoapp.core.i18n.Strings.httpAuthUsername
+                            inputType = android.text.InputType.TYPE_CLASS_TEXT
+                            isSingleLine = true
+                        })
+
+                        addView(android.view.View(activity).apply {
+                            layoutParams = android.widget.LinearLayout.LayoutParams(
+                                android.widget.LinearLayout.LayoutParams.MATCH_PARENT, 24
+                            )
+                        })
+
+                        addHttpAuthPasswordField()
+                    }
+
+                    val hostDisplay = host ?: "server"
+
+                    android.app.AlertDialog.Builder(activity)
+                        .setTitle(com.webtoapp.core.i18n.Strings.httpAuthTitle)
+                        .setMessage(com.webtoapp.core.i18n.Strings.httpAuthMessage.format(hostDisplay))
+                        .setView(dialogView)
+                        .setPositiveButton(com.webtoapp.core.i18n.Strings.httpAuthLogin) { dialog, _ ->
+                            val username = dialogView.findViewWithTag<android.widget.EditText>("auth_username")?.text?.toString() ?: ""
+                            val password = dialogView.findViewWithTag<android.widget.EditText>("auth_password")?.text?.toString() ?: ""
+
+                            view.setHttpAuthUsernamePassword(host ?: "", realm ?: "", username, password)
+                            handler.proceed(username, password)
+                            AppLogger.i("WebViewManager", "HTTP Auth: 用户已登录 host=$host")
+                            dialog.dismiss()
+                        }
+                        .setNegativeButton(com.webtoapp.core.i18n.Strings.btnCancel) { dialog, _ ->
+                            handler.cancel()
+                            dialog.dismiss()
+                        }
+                        .setOnCancelListener {
+                            handler.cancel()
+                        }
+                        .create()
+                        .show()
+                }
+            }
+
+            @RequiresApi(Build.VERSION_CODES.O)
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail?): Boolean {
+                if (isWebViewRetired(view)) return true
+                val didCrash = detail?.didCrash() == true
+                val reason = if (didCrash) {
+                    "WebView render process crashed"
+                } else {
+                    "WebView render process was killed"
+                }
+                AppLogger.e("WebViewManager", "$reason, rendererPriority=${detail?.rendererPriorityAtExit()}")
+
+                try {
+                    if (config.errorPageConfig.showRenderCrashErrorUi) {
+                        callbacks.onError(
+                            -1003,
+                            if (didCrash) {
+                                "WebView render process crashed. Please reopen the page."
+                            } else {
+                                "WebView render process was killed due to memory pressure. Please reopen the page."
+                            }
+                        )
+                    }
+                    callbacks.onRenderProcessGone(view, didCrash)
+                } finally {
+                    destroyRetiredWebView(view)
+                }
+                return true
+            }
+        }
+    }
+
+    private fun scheduleTransportWebViewDestroy(webView: WebView) {
+        webView.postDelayed({ runCatching { webView.destroy() } }, TRANSPORT_WEBVIEW_TIMEOUT_MS)
+    }
+
+    fun isWebViewRetired(webView: WebView): Boolean = retiredWebViews.containsKey(webView)
+
+    fun destroyRetiredWebView(webView: WebView) {
+        if (retiredWebViews.put(webView, true) != null) return
+        discardWebView(webView)
+        webView.webChromeClient = null
+        (webView.parent as? android.view.ViewGroup)?.removeView(webView)
+        webView.destroy()
+    }
+
+    private inline fun cleanup(resource: String, action: () -> Unit) {
+        runCatching(action).onFailure { AppLogger.w("WebViewManager", "Failed to release $resource", it) }
+    }
+
+    private fun releaseSafeArea(webView: WebView) {
+        safeAreaInstalledWebViews.remove(webView)
+        if (safeAreaInstalledWebViews.isEmpty()) {
+            safeAreaUnsubscribe?.invoke()
+            safeAreaUnsubscribe = null
+        }
+    }
+
+    fun discardWebView(webView: WebView) {
+        if (webView is WtaWebView && webView.owner === this) {
+            webView.logins?.close()
+            webView.logins = null
+            webView.pageColors?.dispose()
+            webView.pageColors = null
+            webView.owner = null
+        }
+        if (loopbackMainFrameRetryView === webView) cancelLoopbackMainFrameRetry()
+        tappedPopupHandoffs.remove(webView)?.let { cleanup("popup handoff") { it.remove(webView) } }
+        WebViewStreamRoutes.destroy(webView)
+        releaseSafeArea(webView)
+        documentScripts.remove(webView)
+        staticPackHandlers.remove(webView)?.invoke()
+        localResourceServers.remove(webView)
+        webView.removeCallbacks(cookieFlushRunnable)
+        speechBridges.remove(webView)?.let { cleanup("speech bridge") { it.release(webView) } }
+        userscriptInjectionState.remove(webView)
+        pagePhaseExecutionState.remove(webView)
+        primeUserActivationDone.remove(webView)
+        failoverCursor.remove(webView)
+        cancelFailoverTimeout(webView)
+        managedWebViews.remove(webView)?.let {
+            it.close()
+            if (managedWebViews.isEmpty()) releaseSession()
+        }
+    }
+
+    private fun openPluginExternalUrl(url: String) {
+        val safeUrl = normalizeExternalIntentUrl(url)
+        if (safeUrl.isEmpty() || !isAllowedUrlScheme(safeUrl, PLUGIN_EXTERNAL_SCHEMES)) {
+            AppLogger.w("WebViewManager", "Plugin openExternal blocked: $url")
+            return
+        }
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (e: Exception) {
+            AppLogger.e("WebViewManager", "Plugin openExternal failed", e)
+        }
+    }
+
+    private fun Context.findActivity(): Activity? {
+        var current: Context = this
+        while (current is android.content.ContextWrapper) {
+            if (current is Activity) return current
+            val base = current.baseContext
+            if (base === current) break
+            current = base
+        }
+        return current as? Activity
+    }
+
+    private val localNetworkPermissionRequestedUrls = mutableSetOf<String>()
+
+    private fun maybeRequestLocalNetworkPermission(view: WebView, failedUrl: String, errorDescription: String) {
+        if (!LocalNetworkPermission.shouldRequest(context, failedUrl, errorDescription)) return
+        if (!localNetworkPermissionRequestedUrls.add(failedUrl)) {
+            AppLogger.d("WebViewManager", "Local network permission already requested for: $failedUrl")
+            return
+        }
+        val activity = try {
+            view.context.findActivity()
+        } catch (_: Exception) {
+            null
+        }
+        if (activity == null || activity.isFinishing || activity.isDestroyed) {
+            AppLogger.w("WebViewManager", "Local network permission request skipped: no active activity")
+            return
+        }
+        if (!LocalNetworkPermission.request(activity)) {
+            localNetworkPermissionRequestedUrls.remove(failedUrl)
+            return
+        }
+        AppLogger.i("WebViewManager", "Requested local network permission for: $failedUrl")
+        pollLocalNetworkGrant(view, failedUrl, attempts = 75)
+    }
+
+    private fun pollLocalNetworkGrant(view: WebView, url: String, attempts: Int) {
+        if (attempts <= 0) return
+        view.postDelayed({
+            val current = view.url
+            if (current != null && current != url && current != "about:blank" && !current.startsWith("file:///")) {
+                AppLogger.d("WebViewManager", "Skip local network reload, WebView navigated away: $current")
+                return@postDelayed
+            }
+            if (LocalNetworkPermission.isGranted(context)) {
+                AppLogger.i("WebViewManager", "Local network permission granted, reloading: $url")
+                view.loadUrl(url)
+            } else {
+                pollLocalNetworkGrant(view, url, attempts - 1)
+            }
+        }, 800)
+    }
+
+    private fun normalizeNetworkErrorDescription(rawDescription: String): String {
+        val normalized = rawDescription.uppercase()
+        if (normalized.contains("CLEARTEXT") || normalized.contains("ERR_CLEARTEXT_NOT_PERMITTED")) {
+            return "Cleartext HTTP is blocked by security policy. Please use HTTPS."
+        }
+        return rawDescription
+    }
+
+    private fun isLocalRuntimeUrl(url: String?): Boolean {
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase() ?: return false
+        if (scheme != "http" && scheme != "https") return false
+        val host = uri.host?.lowercase() ?: return false
+        return isLocalCleartextHost(host)
+    }
+
+    private fun isCleartextBlockedError(errorCode: Int, rawDescription: String, normalizedDescription: String): Boolean {
+        if (errorCode == WebViewClient.ERROR_UNSAFE_RESOURCE) return true
+        val merged = "$rawDescription $normalizedDescription".uppercase()
+        return merged.contains("CLEARTEXT") ||
+            merged.contains("ERR_CLEARTEXT_NOT_PERMITTED") ||
+            merged.contains("SECURITY POLICY")
+    }
+
+    private fun shouldRetryLoopbackMainFrameRequest(
+        failedUrl: String,
+        errorCode: Int,
+        rawDescription: String,
+        normalizedDescription: String
+    ): Boolean {
+        if (!isLocalRuntimeUrl(failedUrl)) return false
+        if (isCleartextBlockedError(errorCode, rawDescription, normalizedDescription)) return false
+        if (wasRecentlyInterceptedForDownload(failedUrl)) return false
+        if (DocumentDownloadPolicy.isUnrenderableDocumentUrl(failedUrl)) return false
+
+        val merged = "$rawDescription $normalizedDescription".uppercase()
+        return errorCode == WebViewClient.ERROR_UNKNOWN ||
+            errorCode == WebViewClient.ERROR_CONNECT ||
+            errorCode == WebViewClient.ERROR_TIMEOUT ||
+            errorCode == WebViewClient.ERROR_IO ||
+            errorCode == WebViewClient.ERROR_HOST_LOOKUP ||
+            merged.contains("ERR_EMPTY_RESPONSE") ||
+            merged.contains("ERR_CONNECTION") ||
+            merged.contains("CONNECTION_REFUSED") ||
+            merged.contains("CONNECTION RESET") ||
+            merged.contains("ERR_ABORTED") ||
+            merged.contains("TIMED_OUT")
+    }
+
+    private fun isThirdPartySubResourceRequest(request: WebResourceRequest, url: String): Boolean {
+        if (request.isForMainFrame) return false
+
+        val requestHost = extractHostFromUrl(url) ?: return false
+        if (isLocalCleartextHost(requestHost)) return false
+
+        val topLevelHost = extractHostFromUrl(currentMainFrameUrl)
+            ?: extractHostFromUrl(request.requestHeaders["Referer"])
+            ?: extractHostFromUrl(request.requestHeaders["referer"])
+            ?: return false
+
+        return !isSameSiteHost(requestHost, topLevelHost)
+    }
+
+    private fun isMapTileRequest(url: String): Boolean {
+        val host = extractHostFromUrl(url) ?: return false
+        return MAP_TILE_HOST_SUFFIXES.any { suffix ->
+            host == suffix || host.endsWith(".$suffix")
+        }
+    }
+
+    private fun isCaptchaServiceRequest(url: String): Boolean {
+        val host = extractHostFromUrl(url) ?: return false
+
+        if (host == "www.google.com" || host == "www.gstatic.com" || host == "apis.google.com") {
+            val pathStart = url.indexOf('/', url.indexOf(host) + host.length)
+            if (pathStart >= 0) {
+                return url.regionMatches(pathStart, "/recaptcha", 0, 10, ignoreCase = true)
+            }
+            return false
+        }
+
+        return CAPTCHA_HOST_SUFFIXES.any { suffix ->
+            host == suffix || host.endsWith(".$suffix")
+        }
+    }
+
+    private fun isOAuthServiceRequest(url: String): Boolean {
+        return OAuthProviderHosts.isOAuthHost(url)
+    }
+
+    private fun shouldUseConservativeScriptMode(pageUrl: String?): Boolean {
+        val url = pageUrl?.takeIf { it.isNotBlank() } ?: return false
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase() ?: return false
+        if (scheme != "http" && scheme != "https") return false
+        val host = uri.host?.lowercase() ?: return false
+        return !isLocalCleartextHost(host)
+    }
+
+    private fun shouldMinimizeLocalRuntimeInjection(pageUrl: String?): Boolean {
+        return isLocalRuntimeUrl(pageUrl)
+    }
+
+    private fun isSameSiteHost(hostA: String, hostB: String): Boolean {
+        if (hostA == hostB) return true
+        if (hostA.endsWith(".$hostB") || hostB.endsWith(".$hostA")) return true
+
+        val rootA = getRegistrableDomain(hostA) ?: return false
+        val rootB = getRegistrableDomain(hostB) ?: return false
+        return rootA == rootB
+    }
+
+    private val IP_ADDRESS_REGEX = Regex("^\\d+\\.\\d+\\.\\d+\\.\\d+$")
+
+    private fun getRegistrableDomain(host: String): String? {
+        val normalized = host.lowercase().trim('.')
+        if (normalized.isBlank()) return null
+        if (IP_ADDRESS_REGEX.matches(normalized)) return normalized
+
+        val parts = normalized.split('.')
+        if (parts.size <= 2) return normalized
+
+        val suffix2 = parts.takeLast(2).joinToString(".")
+        return if (suffix2 in COMMON_SECOND_LEVEL_TLDS && parts.size >= 3) {
+            parts.takeLast(3).joinToString(".")
+        } else {
+            parts.takeLast(2).joinToString(".")
+        }
+    }
+
+    private fun rememberMainFrameReferer(url: String?) {
+        if (url.isNullOrBlank() || url == "about:blank") return
+        if (url.startsWith("file:") || url.startsWith("data:")) return
+        mainFrameRefererUrl = url
+    }
+
+    private fun extractHostFromUrl(url: String?): String? {
+        val target = url?.takeIf { it.isNotBlank() } ?: return null
+
+        return com.webtoapp.core.perf.NativePerfEngine.extractHost(target)?.lowercase()
+            ?: runCatching { Uri.parse(target).host?.lowercase() }.getOrNull()
+    }
+
+    private fun extractRouterErrorBody(errorResponse: WebResourceResponse?): String? {
+        val headers = runCatching { errorResponse?.responseHeaders }.getOrNull() ?: return null
+        val encoded = headers.entries
+            .firstOrNull { it.key.equals("X-Wta-Router-Error", ignoreCase = true) }
+            ?.value
+            ?.takeIf { it.isNotBlank() }
+            ?: return null
+        return runCatching {
+            String(Base64.decode(encoded, Base64.DEFAULT), Charsets.UTF_8)
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
+    private fun isMitmSslError(error: android.net.http.SslError?): Boolean {
+        if (error == null) return false
+        if (!TlsMitmBridge.isRunning()) return false
+        return TlsMitmCaManager.isSignedByLocalCa(extractServerCert(error))
+    }
+
+    private fun extractServerCert(error: android.net.http.SslError?): java.security.cert.X509Certificate? {
+        val sslCert = error?.certificate ?: return null
+        return runCatching {
+            val field = sslCert.javaClass.getDeclaredField("mX509Certificate")
+            field.isAccessible = true
+            field.get(sslCert) as? java.security.cert.X509Certificate
+        }.getOrNull()
+    }
+
+    private fun refetchWithHeaderModifications(
+        url: String,
+        requestHeaders: Map<String, String>,
+        mods: com.webtoapp.core.extension.DeclarativeNetRequestEngine.HeaderModifications
+    ): WebResourceResponse? {
+        return try {
+            val connection = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+            connection.requestMethod = "GET"
+            connection.connectTimeout = 30000
+            connection.readTimeout = 30000
+            connection.instanceFollowRedirects = true
+
+            requestHeaders.forEach { (k, v) ->
+                val lk = k.lowercase()
+                if (lk !in SKIP_HEADERS && lk != "accept-encoding") {
+                    try { connection.setRequestProperty(k, v) } catch (_: Exception) {}
+                }
+            }
+
+            val cookies = CookieManager.getInstance().getCookie(url)
+            if (!cookies.isNullOrEmpty()) connection.setRequestProperty("Cookie", cookies)
+
+            mods.requestHeaders.forEach { op ->
+                try {
+                    when (op.operation) {
+                        "set" -> if (op.value != null) connection.setRequestProperty(op.header, op.value)
+                        "append" -> if (op.value != null) connection.addRequestProperty(op.header, op.value)
+                        "remove" -> connection.setRequestProperty(op.header, null)
+                    }
+                } catch (_: Exception) {}
+            }
+
+            val status = connection.responseCode
+            if (status <= 0) {
+                connection.disconnect()
+                return null
+            }
+            val reason = connection.responseMessage?.takeIf { it.isNotBlank() } ?: "OK"
+
+            val respHeaders = LinkedHashMap<String, String>()
+            connection.headerFields?.forEach { (key, values) ->
+                if (key == null) return@forEach
+                if (key.equals("Set-Cookie", ignoreCase = true)) return@forEach
+                respHeaders[key] = values.joinToString(", ")
+            }
+
+            connection.headerFields?.get("Set-Cookie")?.forEach { c ->
+                try { CookieManager.getInstance().setCookie(url, c) } catch (_: Exception) {}
+            }
+
+            mods.responseHeaders.forEach { op ->
+                val existingKey = respHeaders.keys.firstOrNull { it.equals(op.header, ignoreCase = true) }
+                when (op.operation) {
+                    "set" -> {
+                        if (existingKey != null) respHeaders.remove(existingKey)
+                        if (op.value != null) respHeaders[op.header] = op.value
+                    }
+                    "append" -> if (op.value != null) {
+                        if (existingKey != null) respHeaders[existingKey] = respHeaders[existingKey] + ", " + op.value
+                        else respHeaders[op.header] = op.value
+                    }
+                    "remove" -> if (existingKey != null) respHeaders.remove(existingKey)
+                }
+            }
+
+            val contentType = connection.contentType ?: "text/plain"
+            val mime = contentType.substringBefore(";").trim().ifEmpty { "text/plain" }
+            val charset = Regex("charset=([^;]+)", RegexOption.IGNORE_CASE)
+                .find(contentType)?.groupValues?.get(1)?.trim()?.ifEmpty { null } ?: "utf-8"
+
+            val bodyStream = (try {
+                if (status >= 400) connection.errorStream else connection.inputStream
+            } catch (_: Exception) { null }) ?: ByteArrayInputStream(ByteArray(0))
+
+            CookieManager.getInstance().flush()
+            AppLogger.d("WebViewManager", "DNR modifyHeaders applied via refetch: $url ($status)")
+            WebResourceResponse(mime, charset, status, reason, respHeaders, bodyStream)
+        } catch (e: Exception) {
+            AppLogger.w("WebViewManager", "modifyHeaders refetch failed: $url", e)
+            null
+        }
+    }
+
+    private fun refetchAndObfuscate(
+        url: String,
+        requestHeaders: Map<String, String>
+    ): WebResourceResponse? {
+        return try {
+            val connection = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+            connection.requestMethod = "GET"
+            connection.connectTimeout = 20_000
+            connection.readTimeout = 30_000
+            connection.instanceFollowRedirects = true
+
+            requestHeaders.forEach { (k, v) ->
+                val lk = k.lowercase()
+                if (lk !in SKIP_HEADERS && lk != "accept-encoding") {
+                    try { connection.setRequestProperty(k, v) } catch (_: Exception) {}
+                }
+            }
+
+            val cookies = CookieManager.getInstance().getCookie(url)
+            if (!cookies.isNullOrEmpty()) connection.setRequestProperty("Cookie", cookies)
+
+            val status = connection.responseCode
+            if (status <= 0) {
+                connection.disconnect()
+                return null
+            }
+            val reason = connection.responseMessage?.takeIf { it.isNotBlank() } ?: "OK"
+
+            val respHeaders = LinkedHashMap<String, String>()
+            connection.headerFields?.forEach { (key, values) ->
+                if (key == null) return@forEach
+                if (key.equals("Set-Cookie", ignoreCase = true)) return@forEach
+                respHeaders[key] = values.joinToString(", ")
+            }
+
+            connection.headerFields?.get("Set-Cookie")?.forEach { c ->
+                try { CookieManager.getInstance().setCookie(url, c) } catch (_: Exception) {}
+            }
+
+            val contentType = connection.contentType ?: "application/octet-stream"
+            val mime = contentType.substringBefore(";").trim().ifEmpty { "application/octet-stream" }
+            val charset = Regex("charset=([^;]+)", RegexOption.IGNORE_CASE)
+                .find(contentType)?.groupValues?.get(1)?.trim()?.ifEmpty { null } ?: "utf-8"
+            val encoding = connection.contentEncoding
+
+            val rawStream = (try {
+                if (status >= 400) connection.errorStream else connection.inputStream
+            } catch (_: Exception) { null }) ?: ByteArrayInputStream(ByteArray(0))
+
+            CookieManager.getInstance().flush()
+
+            if (!ContentObfuscator.shouldObfuscate(mime)) {
+                return WebResourceResponse(mime, charset, status, reason, respHeaders, rawStream)
+            }
+
+            val obfuscatedStream = ContentObfuscator.obfuscate(rawStream, mime, encoding)
+            respHeaders.remove("Content-Encoding")
+            respHeaders["Content-Encoding"] = "identity"
+            AppLogger.d("WebViewManager", "Content obfuscated: $url (mime=$mime)")
+            WebResourceResponse(mime, charset, status, reason, respHeaders, obfuscatedStream)
+        } catch (e: Exception) {
+            AppLogger.w("WebViewManager", "refetchAndObfuscate failed: $url", e)
+            null
+        }
+    }
+
+
+    @Volatile
+    private var staticPackManifest: StaticAssetPack.Manifest? = null
+
+    @Volatile
+    private var staticPackLoadAttempted = false
+
+    private fun loadStaticPackManifest(): StaticAssetPack.Manifest? {
+        if (staticPackLoadAttempted) return staticPackManifest
+        staticPackLoadAttempted = true
+        return try {
+            val loader = SecureAssetLoader.getInstance(context)
+            if (!loader.assetExists(StaticAssetPack.MANIFEST_PATH)) {
+                null
+            } else {
+                val json = String(loader.loadAsset(StaticAssetPack.MANIFEST_PATH), Charsets.UTF_8)
+                com.webtoapp.util.GsonProvider.gson
+                    .fromJson(json, StaticAssetPack.Manifest::class.java)
+                    ?.also { staticPackManifest = it }
+            }
+        } catch (e: Exception) {
+            AppLogger.w("WebViewManager", "Failed to load static asset pack manifest", e)
+            null
+        }
+    }
+
+    private fun resolveStaticPackAsset(url: String, config: WebViewConfig): WebResourceResponse? {
+        if (!config.staticAssetPackEnabled) return null
+        val manifest = loadStaticPackManifest() ?: return null
+        if (manifest.isExpired(config.staticAssetPackMaxAgeDays)) return null
+        val relativePath = manifest.lookup(url) ?: return null
+        val assetPath = "${StaticAssetPack.ASSET_BASE}/$relativePath"
+        AppLogger.d("WebViewManager", "Static asset pack hit: $url -> $assetPath")
+        return loadEncryptedAsset(assetPath)
+    }
+
+
+    private fun loadEncryptedAsset(assetPath: String): WebResourceResponse? {
+        return try {
+            val secureLoader = SecureAssetLoader.getInstance(context)
+            val stream = secureLoader.openAssetStream(assetPath) ?: return null
+            val mimeType = getMimeType(assetPath)
+            val encoding = if (isTextMimeType(mimeType)) "UTF-8" else null
+
+            AppLogger.d("WebViewManager", "Load resource (stream): $assetPath ($mimeType)")
+
+            WebResourceResponse(
+                mimeType,
+                encoding,
+                stream
+            )
+        } catch (e: Exception) {
+            AppLogger.e("WebViewManager", "Failed to load resource: $assetPath", e)
+            null
+        }
+    }
+
+    private fun getMimeType(path: String): String {
+        val extension = path.substringAfterLast('.', "").lowercase()
+        return MIME_TYPE_MAP[extension] ?: "application/octet-stream"
+    }
+
+    private fun isTextMimeType(mimeType: String): Boolean {
+        return mimeType in TEXT_MIME_TYPES
+    }
+
+    private fun inferResourceType(request: WebResourceRequest, url: String): String {
+
+        if (request.isForMainFrame) return "main_frame"
+
+        val accept = request.requestHeaders?.entries?.firstOrNull {
+            it.key.equals("Accept", ignoreCase = true)
+        }?.value ?: ""
+
+        if (accept.contains("text/html")) return "sub_frame"
+        if (accept.contains("text/css")) return "stylesheet"
+        if (accept.contains("image/")) return "image"
+        if (accept.contains("font/") || accept.contains("application/font")) return "font"
+
+        val ext = url.substringBefore('?').substringBefore('#').substringAfterLast('.', "").lowercase()
+        return when (ext) {
+            "js", "mjs" -> "script"
+            "css" -> "stylesheet"
+            "png", "jpg", "jpeg", "gif", "webp", "svg", "ico" -> "image"
+            "woff", "woff2", "ttf", "otf", "eot" -> "font"
+            "html", "htm" -> "sub_frame"
+            "json", "xml" -> "xmlhttprequest"
+            "mp3", "wav", "ogg", "mp4", "webm" -> "media"
+            else -> "other"
+        }
+    }
+
+    private fun createWebChromeClient(config: WebViewConfig, callbacks: WebViewCallbacks): WebChromeClient {
+        return object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                super.onProgressChanged(view, newProgress)
+                callbacks.onProgressChanged(newProgress)
+            }
+
+            override fun onReceivedTitle(view: WebView?, title: String?) {
+                super.onReceivedTitle(view, title)
+                callbacks.onTitleChanged(title)
+            }
+
+            override fun onReceivedIcon(view: WebView?, icon: Bitmap?) {
+                super.onReceivedIcon(view, icon)
+                callbacks.onIconReceived(icon)
+            }
+
+            override fun onShowCustomView(view: android.view.View?, callback: CustomViewCallback?) {
+                super.onShowCustomView(view, callback)
+                callbacks.onShowCustomView(view, callback)
+            }
+
+            override fun onHideCustomView() {
+                super.onHideCustomView()
+                callbacks.onHideCustomView()
+            }
+
+            override fun onGeolocationPermissionsShowPrompt(
+                origin: String?,
+                callback: GeolocationPermissions.Callback?
+            ) {
+                callbacks.onGeolocationPermission(origin, callback)
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest?) {
+                AppLogger.d("WebViewManager", "onPermissionRequest called: ${request?.resources?.joinToString()}")
+                if (request != null) {
+                    callbacks.onPermissionRequest(request)
+                } else {
+                    AppLogger.w("WebViewManager", "onPermissionRequest: request is null!")
+                }
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest?) {
+                AppLogger.d("WebViewManager", "onPermissionRequestCanceled")
+                callbacks.onPermissionRequestCanceled(request)
+            }
+
+            override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                consoleMessage?.let {
+                    val level = when (it.messageLevel()) {
+                        ConsoleMessage.MessageLevel.ERROR -> 4
+                        ConsoleMessage.MessageLevel.WARNING -> 3
+                        ConsoleMessage.MessageLevel.LOG -> 1
+                        ConsoleMessage.MessageLevel.DEBUG -> 0
+                        else -> 2
+                    }
+                    callbacks.onConsoleMessage(
+                        level,
+                        it.message() ?: "",
+                        it.sourceId() ?: "unknown",
+                        it.lineNumber()
+                    )
+                }
+                return true
+            }
+
+            override fun onShowFileChooser(
+                webView: WebView?,
+                filePathCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?
+            ): Boolean {
+                return callbacks.onShowFileChooser(filePathCallback, fileChooserParams)
+            }
+
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: android.os.Message?
+            ): Boolean {
+                if (view == null) return false
+                if (config.openTappedLinksInBrowser && isUserGesture && (view as? WtaWebView)?.lastInputWasPrimed == true) return false
+
+                val hit = view.hitTestResult
+                val href = hit.extra.takeIf {
+                    hit.type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+                        hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
+                }
+
+                AppLogger.d("WebViewManager", "onCreateWindow: behavior=${config.newWindowBehavior}")
+
+                if (config.openTappedLinksInBrowser && config.newWindowBehavior == NewWindowBehavior.BLOCK) {
+                    return false
+                }
+
+                val originalWebView = view
+                val openTappedLink = config.openTappedLinksInBrowser && isUserGesture && href != null &&
+                    BrowserLinkHandoff.canOpen(href, originalWebView.url)
+
+                fun openInSameWindow(openTappedLink: Boolean = false): Boolean {
+                    val transport = resultMsg?.obj as? WebView.WebViewTransport
+                    if (transport != null) {
+
+                        val tempWebView = WebView(context)
+                        tempWebView.webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(tempView: WebView?, request: WebResourceRequest?): Boolean {
+                                val url = request?.url?.toString()
+                                if (url != null) {
+                                    if (!handlePopupAppLink(request, originalWebView, callbacks)) {
+                                        val handedOff = openTappedLink &&
+                                            BrowserLinkHandoff.isTappedNavigation(request, hasGesture = true) &&
+                                            BrowserLinkHandoff.canOpen(url, originalWebView.url) &&
+                                            BrowserLinkHandoff.open(context, url)
+                                        if (!handedOff) originalWebView.loadUrl(normalizeHttpUrlForSecurity(url))
+                                    }
+                                    tempView?.destroy()
+                                }
+                                return true
+                            }
+                        }
+                        transport.webView = tempWebView
+                        resultMsg.sendToTarget()
+                        scheduleTransportWebViewDestroy(tempWebView)
+                    }
+                    return true
+                }
+
+                if (openTappedLink) return openInSameWindow(openTappedLink = true)
+
+                if (config.openTappedLinksInBrowser &&
+                    (!config.javaScriptCanOpenWindows ||
+                        config.jsOpenWindowsPolicy == com.webtoapp.data.model.JsOpenWindowsPolicy.BLOCK)
+                ) return false
+
+                if (ScriptWindowPolicy.keepRealPopup(href, config.newWindowBehavior) &&
+                    com.webtoapp.core.engine.ScriptPopupHost.canShow(context)
+                ) {
+                    return openRealScriptPopup(
+                        view, resultMsg, config, callbacks,
+                        tappedPopup = tappedPopupHandoffs[view]?.takeIf { isUserGesture && !isDialog }
+                    )
+                }
+
+                if (href != null && isOAuthServiceRequest(href)) {
+                    AppLogger.d("WebViewManager", "OAuth popup kept in-app: $href")
+                    return openInSameWindow()
+                }
+
+                return when (config.newWindowBehavior) {
+                    NewWindowBehavior.SAME_WINDOW -> openInSameWindow()
+                    NewWindowBehavior.EXTERNAL_BROWSER -> {
+
+                        val transport = resultMsg?.obj as? WebView.WebViewTransport
+                        if (transport != null) {
+                            val tempWebView = WebView(context)
+                            tempWebView.webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(tempView: WebView?, request: WebResourceRequest?): Boolean {
+                                    val url = request?.url?.toString()
+                                    if (url != null) {
+                                        if (!handlePopupAppLink(request, originalWebView, callbacks)) {
+                                            try {
+                                                val safeUrl = normalizeHttpUrlForSecurity(url)
+                                                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(safeUrl))
+                                                intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                context.startActivity(intent)
+                                            } catch (e: Exception) {
+                                                AppLogger.e("WebViewManager", "Cannot open external browser", e)
+                                            }
+                                        }
+                                        tempView?.destroy()
+                                    }
+                                    return true
+                                }
+                            }
+                            transport.webView = tempWebView
+                            resultMsg.sendToTarget()
+                            scheduleTransportWebViewDestroy(tempWebView)
+                        }
+                        true
+                    }
+                    NewWindowBehavior.POPUP_WINDOW -> {
+                        if (callbacks.onNewWindow(resultMsg)) {
+                            true
+                        } else {
+                            openInSameWindow()
+                        }
+                    }
+                    NewWindowBehavior.BLOCK -> {
+
+                        false
+                    }
+                }
+            }
+
+            override fun onCloseWindow(window: WebView?) {
+                super.onCloseWindow(window)
+                AppLogger.d("WebViewManager", "onCloseWindow")
+                if (window != null) {
+                    com.webtoapp.core.engine.ScriptPopupHost.dismiss(window)
+                }
+            }
+        }
+    }
+
+    private fun installSelectionColor(view: WebView, config: WebViewConfig) {
+        if (!config.javaScriptEnabled) return
+        config.controlAccent.selectionScript()?.let { script ->
+            documentScripts.install(view, DocumentScript.SELECTION_COLOR) { script }
+        }
+    }
+
+    private fun finishSelectionColor(view: WebView, config: WebViewConfig) {
+        if (!config.javaScriptEnabled || documentScripts.contains(view, DocumentScript.SELECTION_COLOR)) return
+        config.controlAccent.selectionScript()?.let { view.evaluateJavascript(it, null) }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun openRealScriptPopup(
+        parent: WebView,
+        resultMsg: android.os.Message?,
+        config: WebViewConfig,
+        callbacks: WebViewCallbacks,
+        opener: WebView = parent,
+        tappedPopup: TappedPopupHandoff? = null
+    ): Boolean {
+        val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+        val popup = AutofillWebView(parent.context)
+        SystemAutofill.inherit(popup, parent)
+        popup.applyConfiguredTextZoom(config.textZoomPercent)
+        installSelectionColor(popup, config)
+        popup.settings.javaScriptEnabled = parent.settings.javaScriptEnabled
+        popup.settings.javaScriptCanOpenWindowsAutomatically = true
+        popup.settings.setSupportMultipleWindows(true)
+        popup.settings.domStorageEnabled = parent.settings.domStorageEnabled
+        popup.settings.databaseEnabled = parent.settings.databaseEnabled
+        val parentUa = parent.settings.userAgentString
+        if (!parentUa.isNullOrBlank()) {
+            popup.settings.userAgentString = parentUa
+        }
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(popup, true)
+        var pageCommitted = false
+        var initialNavigation = true
+        popup.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView, url: String?) {
+                finishSelectionColor(view, config)
+            }
+
+            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                initialNavigation = false
+                if (!url.isNullOrBlank() && url != "about:blank") pageCommitted = true
+            }
+
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                if (request != null && request.isForMainFrame) {
+                    val first = initialNavigation
+                    initialNavigation = false
+                    val url = request.url.toString()
+                    if (first && tappedPopup?.consume(url) == true &&
+                        BrowserLinkHandoff.isTappedNavigation(request, hasGesture = true) &&
+                        BrowserLinkHandoff.canOpen(url, parent.url) && BrowserLinkHandoff.open(context, url)
+                    ) {
+                        popup.post { com.webtoapp.core.engine.ScriptPopupHost.dismiss(popup) }
+                        return true
+                    }
+                }
+                return handlePopupAppLink(request, opener, callbacks, popup) {
+                    if (!pageCommitted) com.webtoapp.core.engine.ScriptPopupHost.dismiss(popup)
+                }
+            }
+        }
+        popup.webChromeClient = object : WebChromeClient() {
+            override fun onCloseWindow(window: WebView?) {
+                com.webtoapp.core.engine.ScriptPopupHost.dismiss(popup)
+            }
+
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                nested: android.os.Message?
+            ): Boolean {
+                val childParent = view ?: return false
+                return openRealScriptPopup(childParent, nested, config, callbacks, opener)
+            }
+        }
+        var destroyed = false
+        fun destroyPopup() {
+            if (destroyed) return
+            destroyed = true
+            documentScripts.remove(popup)
+            runCatching { popup.stopLoading() }
+            runCatching { popup.destroy() }
+        }
+        val shown = com.webtoapp.core.engine.ScriptPopupHost.show(
+            context = context,
+            content = popup,
+            onBack = {
+                if (!popup.canGoBack()) return@show false
+                popup.goBack()
+                true
+            },
+            onDismiss = { destroyPopup() }
+        )
+        if (!shown) {
+            destroyPopup()
+            return false
+        }
+        transport.webView = popup
+        resultMsg.sendToTarget()
+        return true
+    }
+
+    private fun normalizeHttpUrlForSecurity(url: String): String {
+        return upgradeInsecureHttpUrl(url) ?: url
+    }
+
+    private fun upgradeInsecureHttpUrl(url: String): String? {
+
+        return null
+    }
+
+    private fun isDesktopUaRequested(config: WebViewConfig?): Boolean {
+        val cfg = config ?: return false
+        return cfg.desktopMode || cfg.userAgentMode in DESKTOP_UA_MODES || (currentDeviceDisguiseConfig?.requiresDesktopViewport() == true)
+    }
+
+    private fun tryDecodeBase64DeepLink(url: String): String? {
+
+        if (url.contains("://")) return null
+
+        if (!url.matches(Regex("^[A-Za-z0-9+/=_-]+$"))) return null
+
+        if (url.length < 10) return null
+
+        return try {
+
+            val decoded = try {
+                String(android.util.Base64.decode(url, android.util.Base64.DEFAULT), Charsets.UTF_8)
+            } catch (_: Exception) {
+                String(android.util.Base64.decode(url, android.util.Base64.URL_SAFE), Charsets.UTF_8)
+            }
+
+            decoded.takeIf { it.contains("://") && ExternalAppNavigation.isAppLink(it) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun handlePopupAppLink(
+        request: WebResourceRequest?,
+        opener: WebView,
+        callbacks: WebViewCallbacks,
+        fallbackView: WebView = opener,
+        onPaymentLinkHandled: () -> Unit = {}
+    ): Boolean {
+        val url = request?.url?.toString() ?: return false
+        if (!ExternalAppNavigation.isAppLink(url)) return false
+        return !request.isForMainFrame || handleSpecialUrl(url, opener, callbacks, fallbackView, onPaymentLinkHandled)
+    }
+
+    private fun handleSpecialUrl(
+        url: String,
+        sourceView: WebView?,
+        callbacks: WebViewCallbacks,
+        fallbackView: WebView? = sourceView,
+        onPaymentLinkHandled: () -> Unit = {}
+    ): Boolean = ExternalAppNavigation.dispatch(
+        context = context,
+        url = url,
+        paymentSchemesEnabled = currentConfig?.enablePaymentSchemes ?: true,
+        allowLocalFileNavigation = url.startsWith("file:", ignoreCase = true) && isLocalAppUrl(currentMainFrameUrl),
+        onLaunch = { callbacks.onExternalAppLaunch(url, sourceView?.url ?: currentMainFrameUrl) },
+        onFallback = { fallback ->
+            (fallbackView ?: managedWebViews.keys.firstOrNull())?.loadUrl(normalizeHttpUrlForSecurity(fallback))
+        },
+        onPaymentLinkHandled = onPaymentLinkHandled
+    )
+
+    fun destroyWebView(webView: WebView) {
+        discardWebView(webView)
+        cleanup("WebView clients") {
+            webView.apply {
+                stopLoading()
+                clearHistory()
+                webChromeClient = null
+                webViewClient = object : WebViewClient() {}
+                removeJavascriptInterface("__hcjBridge")
+                removeJavascriptInterface("NativeBridge")
+                removeJavascriptInterface("DownloadBridge")
+                removeJavascriptInterface("NativeShareBridge")
+                removeJavascriptInterface("AndroidPrint")
+                removeJavascriptInterface(GeolocationBridge.JS_INTERFACE_NAME)
+                removeJavascriptInterface(com.webtoapp.core.extension.GreasemonkeyBridge.JS_INTERFACE_NAME)
+                removeJavascriptInterface(com.webtoapp.core.extension.ChromeExtensionRuntime.JS_BRIDGE_NAME)
+                com.webtoapp.core.extension.ChromeExtensionAuthChannel.remove(this)
+                removeJavascriptInterface(COSMETIC_BRIDGE_NAME)
+            }
+        }
+        cleanup("WebView parent") { (webView.parent as? android.view.ViewGroup)?.removeView(webView) }
+        cleanup("WebView") { webView.destroy() }
+    }
+
+    private fun releaseSession() {
+        proxyScope.coroutineContext.cancelChildren()
+        proxyApplyJob = null
+        cleanup("plugin session") { pluginSession?.destroy() }
+        pluginSession = null
+        destroyChromePanelWebViews()
+        cleanup("userscript bridge") { gmBridge?.destroy() }
+        gmBridge = null
+        cleanup("geolocation bridge") { geoBridge?.destroy() }
+        geoBridge = null
+
+        extensionRuntimes.values.forEach { cleanup("extension runtime") { it.destroy() } }
+        extensionRuntimes.clear()
+    }
+
+    fun destroyAll() {
+        val views = managedWebViews.keys.toList()
+        views.forEach(::destroyWebView)
+        if (views.isEmpty()) releaseSession()
+        documentScripts.clear()
+        staticPackHandlers.values.toList().forEach { it() }
+        staticPackHandlers.clear()
+        safeAreaInstalledWebViews.clear()
+        safeAreaUnsubscribe?.invoke()
+        safeAreaUnsubscribe = null
+
+        PacProxyManager(context).clearProxy()
+
+        GeckoViewEngine.applyProxyConfig(
+            ProxyConfig(mode = "NONE")
+        )
+    }
+
+    private fun privateNetworkScriptWithScope(config: WebViewConfig): String {
+        val scope = if (config.enableCorsBypass) {
+            com.webtoapp.data.model.PrivateNetworkScope.CORS_BYPASS.name
+        } else {
+            config.privateNetworkScope.name
+        }
+        val prelude = "(function(){window.__wta_private_network_scope__=${"\""}$scope${"\""};})();"
+        return prelude + PrivateNetworkApiBridgeScriptHolder.SCRIPT
+    }
+
+    private inner class CosmeticFilterJsInterface {
+        @JavascriptInterface
+        fun getCosmeticPayload(pageUrl: String?): String {
+            if (adBlocker?.isEnabled() != true) return ""
+            if (isLocalRuntimeUrl(pageUrl)) return ""
+            val pageHost = extractHostFromUrl(pageUrl) ?: return ""
+            return adBlocker.getCosmeticPayloadJson(pageHost)
+        }
+    }
+
+    private inner class SafeAreaJsInterface {
+        @JavascriptInterface
+        fun getInsets(): String = SafeAreaInsetsBridge.currentJson
+    }
+
+    private fun installSafeAreaDocumentStart(webView: WebView, config: WebViewConfig) {
+        if (!config.javaScriptEnabled) return
+        if (safeAreaInstalledWebViews.containsKey(webView)) return
+        try {
+            safeAreaInstalledWebViews[webView] = true
+            context.findActivity()?.let { activity ->
+                SafeAreaInsetsBridge.publish(activity, config.displayCutoutMode)
+            }
+            webView.addJavascriptInterface(
+                SafeAreaJsInterface(),
+                SafeAreaInsetsBridge.JS_BRIDGE_NAME
+            )
+            if (safeAreaUnsubscribe == null) {
+                safeAreaUnsubscribe = SafeAreaInsetsBridge.addListener(::refreshSafeAreaInsets)
+            }
+            documentScripts.install(webView, DocumentScript.SAFE_AREA) { SafeAreaInsetsBridge.DOCUMENT_START_SCRIPT }
+        } catch (e: Exception) {
+            releaseSafeArea(webView)
+            AppLogger.w("WebViewManager", "Safe-area document-start install failed", e)
+        }
+    }
+
+    private fun refreshSafeAreaInsets(insets: SafeAreaInsets) {
+        val script = SafeAreaInsetsBridge.updateScript(insets)
+        for (webView in managedWebViews.keys.toList()) {
+            webView.post { runCatching { webView.evaluateJavascript(script, null) } }
+        }
+    }
+
+    private fun injectBlobCacheHookScript(webView: WebView) {
+        if (currentConfig?.downloadEnabled != true) return
+        if (currentConfig?.enableBlobDownloadInterception == true) return
+        try {
+            webView.evaluateJavascript(DownloadBridge.getBlobCacheHookScript(), null)
+        } catch (e: Exception) {
+            AppLogger.w("WebViewManager", "Blob cache hook injection failed", e)
+        }
+    }
+
+
+
+    private fun injectPrivateNetworkApiBridgeFallback(webView: WebView, pageUrl: String?) {
+        if (!isLocalRuntimeUrl(pageUrl ?: webView.url)) return
+        val cfg = currentConfig ?: return
+        if (!cfg.enableNativeBridge && !cfg.enablePrivateNetworkBridge && !cfg.enableCorsBypass) return
+        try {
+            val script = privateNetworkScriptWithScope(cfg)
+            webView.evaluateJavascript(script, null)
+        } catch (e: Exception) {
+            AppLogger.w("WebViewManager", "Private network bridge fallback injection failed", e)
+        }
+    }
+
+    internal fun getPrivateNetworkApiBridgeScript(): String = PrivateNetworkApiBridgeScriptHolder.SCRIPT
+
+    private var currentConfig: WebViewConfig? = null
+
+    private var cachedBrowserDisguiseJs: String? = null
+
+    private var cachedKernelFlavorJs: String? = null
+
+    private var resolvedBrowserIdentity: com.webtoapp.core.kernel.BrowserIdentity =
+        com.webtoapp.core.kernel.BrowserIdentity.SYSTEM_DEFAULT
+
+    private var cachedBrowserDisguiseConfig: com.webtoapp.core.appearance.BrowserDisguiseConfig? = null
+
+    private var currentDeviceDisguiseConfig: com.webtoapp.core.appearance.DeviceDisguiseConfig? = null
+
+    private fun initChromeExtensionRuntimes(webView: WebView) {
+
+        extensionRuntimes.values.forEach { it.destroy() }
+        extensionRuntimes.clear()
+
+        try {
+            val allChromeExtPlugins = getActivePluginsForCurrentApp().filter { plugin ->
+                plugin.kind == com.webtoapp.core.plugin.PluginKind.CHROME_EXTENSION &&
+                plugin.chromeExtId.isNotEmpty()
+            }
+
+            if (allChromeExtPlugins.isEmpty()) return
+
+            val chromeExtRuntimePlugins = allChromeExtPlugins.filter { plugin ->
+                plugin.backgroundScript.isNotEmpty() || plugin.manifestJson.contains("declarative_net_request")
+            }
+
+            for (plugin in chromeExtRuntimePlugins) {
+                val extId = plugin.chromeExtId
+                val originUrl = com.webtoapp.core.extension.deriveOriginUrl(
+                    plugin.matches.map {
+                        com.webtoapp.core.extension.UrlMatchRule(
+                            pattern = it.pattern,
+                            isRegex = it.isRegex,
+                            exclude = it.exclude
+                        )
+                    },
+                    extensionId = extId
+                )
+
+                val runtime = com.webtoapp.core.extension.ChromeExtensionRuntime(
+                    context = context,
+                    extensionId = extId,
+                    backgroundScriptPath = plugin.backgroundScript,
+                    originUrl = originUrl,
+                    manifestJson = plugin.manifestJson.ifBlank { "{}" }
+                )
+                runtime.initialize(webView)
+                extensionRuntimes[extId] = runtime
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                    loadDeclarativeNetRequestRules(extId, plugin.manifestJson)
+                }
+                AppLogger.d("WebViewManager", "Created background runtime for extension: $extId")
+            }
+
+            if (allChromeExtPlugins.isNotEmpty()) {
+                val contentBridge = com.webtoapp.core.extension.ContentExtensionBridge(
+                    runtimes = extensionRuntimes,
+                    currentWebViewProvider = { webView },
+                    openPopupHandler = { extId, popupPath -> showChromeExtensionPage(extId, popupPath) },
+                    openOptionsPageHandler = { extId, optionsPath -> showChromeExtensionPage(extId, optionsPath) },
+                    tokenProvider = { extId -> extensionTokens[extId] }
+                )
+                webView.addJavascriptInterface(contentBridge, com.webtoapp.core.extension.ChromeExtensionRuntime.JS_BRIDGE_NAME)
+                com.webtoapp.core.extension.ChromeExtensionAuthChannel.install(webView, contentBridge)
+                AppLogger.d(
+                    "WebViewManager",
+                    "Registered WtaExtBridge for ${allChromeExtPlugins.map { it.chromeExtId }.distinct().size} extension(s)"
+                )
+            }
+        } catch (e: Exception) {
+            AppLogger.e("WebViewManager", "Failed to init Chrome Extension runtimes", e)
+        }
+    }
+
+    private fun injectScripts(webView: WebView, scripts: List<com.webtoapp.data.model.UserScript>, runAt: ScriptRunTime, pageUrl: String? = null) {
+
+        val url = pageUrl ?: webView.url ?: ""
+        val conservativeMode = shouldUseConservativeScriptMode(url)
+        val scriptlessMode = false
+        val minimizeLocalRuntimeInjection = shouldMinimizeLocalRuntimeInjection(url)
+
+        if (runAt == ScriptRunTime.DOCUMENT_END &&
+            !minimizeLocalRuntimeInjection &&
+            currentConfig?.downloadEnabled == true &&
+            currentConfig?.enableBlobDownloadInterception == true) {
+
+            injectDownloadBridgeScript(webView)
+        }
+
+        if (runAt == ScriptRunTime.DOCUMENT_START) {
+
+            if (!minimizeLocalRuntimeInjection && currentConfig?.downloadEnabled == true && currentConfig?.enableBlobDownloadInterception == true) {
+                injectDownloadBridgeScript(webView)
+            } else if (minimizeLocalRuntimeInjection) {
+                AppLogger.d("WebViewManager", "Skip download bridge for local runtime page: $url")
+            }
+            if (currentConfig?.downloadEnabled == true && currentConfig?.enableBlobDownloadInterception != true) {
+                injectBlobCacheHookScript(webView)
+            }
+            if (currentConfig?.enablePrintBridge == true) {
+                injectPrintBridgeScript(webView)
+            }
+            val ddCfg = currentDeviceDisguiseConfig
+            if (ddCfg != null && ddCfg.enabled && ddCfg.requiresDesktopViewport()) {
+                val spoofScript = ddCfg.generateSpoofScript()
+                if (spoofScript.isNotBlank()) {
+                    webView.evaluateJavascript(spoofScript, null)
+                }
+            }
+            if (!conservativeMode && !minimizeLocalRuntimeInjection) {
+                injectIsolationScript(webView)
+            } else if (minimizeLocalRuntimeInjection) {
+                AppLogger.d("WebViewManager", "Skip isolation script for local runtime page: $url")
+            }
+
+            if (minimizeLocalRuntimeInjection) {
+                injectPrivateNetworkApiBridgeFallback(webView, url)
+                if (!scriptlessMode && currentConfig?.enableOrientationPolyfill == true) {
+                    webView.evaluateJavascript(BrowserCompatibilityScripts.ORIENTATION_POLYFILL_JS, null)
+                }
+            }
+
+            if (!scriptlessMode && !minimizeLocalRuntimeInjection) {
+                injectCompatibilityScripts(webView, url, conservativeMode)
+            } else {
+                AppLogger.d(
+                    "WebViewManager",
+                    if (minimizeLocalRuntimeInjection) {
+                        "Skip compatibility scripts for local runtime page: $url"
+                    } else {
+                        "Scriptless mode enabled for strict host: $url"
+                    }
+                )
+            }
+        }
+
+        if (scriptlessMode) {
+            AppLogger.d("WebViewManager", "Scriptless mode: skip user/module injections (${runAt.name})")
+            return
+        }
+
+        scripts.filter { it.enabled && it.runAt == runAt }
+            .forEach { script ->
+                try {
+                    if (minimizeLocalRuntimeInjection && script.name in setOf("__kernel__", "__perf_start__", "__perf_end__")) {
+                        AppLogger.d("WebViewManager", "Skip shell script ${script.name} for local runtime page: $url")
+                        return@forEach
+                    }
+
+                    val actualCode = if (com.webtoapp.core.script.UserScriptStorage.isFileReference(script.code)) {
+                        com.webtoapp.core.script.UserScriptStorage.loadScriptCode(context, script.code)
+                    } else {
+                        script.code
+                    }
+
+                    if (actualCode.isBlank()) return@forEach
+
+                    val wrappedCode = """
+                        (function() {
+                            try {
+                                $actualCode
+                            } catch(e) {
+                                console.error('[UserScript: ${script.name}] Error:', e);
+                            }
+                        })();
+                    """.trimIndent()
+                    webView.evaluateJavascript(wrappedCode, null)
+                    AppLogger.d("WebViewManager", "Inject script: ${script.name} (${runAt.name}, ${actualCode.length} chars)")
+                } catch (e: Exception) {
+                    AppLogger.e("WebViewManager", "Script injection failed: ${script.name}", e)
+                }
+            }
+
+        if (minimizeLocalRuntimeInjection) {
+            injectPlugins(webView, url, runAt, appAttachedOnly = true)
+            return
+        }
+
+        injectPlugins(webView, url, runAt)
+    }
+
+    private fun buildPagePhaseExecutionKey(url: String?, runAt: ScriptRunTime): String {
+        return "${runAt.name}|${url ?: "about:blank"}"
+    }
+
+    private fun markPagePhaseExecuted(webView: WebView, key: String): Boolean {
+        val executed = pagePhaseExecutionState.getOrPut(webView) { mutableSetOf() }
+        return executed.add(key)
+    }
+
+    private fun downloadBridgeScriptWithScope(config: WebViewConfig): String {
+        val scope = config.blobInterceptScope.name
+        val thresholdBytes = config.blobInterceptThresholdMb.coerceAtLeast(1).toLong() * 1024L * 1024L
+        val prelude =
+            "(function(){window.__wta_blob_intercept_scope__=${"\""}$scope${"\""};" +
+                "window.__wta_blob_intercept_threshold_bytes__=$thresholdBytes;})();"
+        return prelude + DownloadBridge.getInjectionScript()
+    }
+
+    private fun injectDownloadBridgeScript(webView: WebView) {
+        try {
+            val cfg = currentConfig
+            val script = if (cfg != null) downloadBridgeScriptWithScope(cfg) else DownloadBridge.getInjectionScript()
+            webView.evaluateJavascript(script, null)
+            AppLogger.d("WebViewManager", "Download bridge script injected")
+        } catch (e: Exception) {
+            AppLogger.e("WebViewManager", "Download bridge script injection failed", e)
+        }
+    }
+
+    private fun injectPrintBridgeScript(webView: WebView) {
+        if (documentScripts.contains(webView, DocumentScript.PRINT)) return
+        try {
+            webView.evaluateJavascript(PrintBridge.getInjectionScript(), null)
+            AppLogger.d("WebViewManager", "[PrintBridge] Script injected via evaluateJavascript")
+        } catch (e: Exception) {
+            AppLogger.e("WebViewManager", "[PrintBridge] Script injection failed", e)
+        }
+    }
+
+    private fun primeUserActivationIfNeeded(
+        webView: WebView,
+        mode: com.webtoapp.data.model.PrimeUserActivationMode = com.webtoapp.data.model.PrimeUserActivationMode.SYNTHETIC_TAP
+    ) {
+        if (primeUserActivationDone[webView] == true) return
+        val wtaView = webView as? WtaWebView
+        try {
+            webView.requestFocus()
+            wtaView?.dispatchingActivationPrimer = true
+            val needsTap = mode == com.webtoapp.data.model.PrimeUserActivationMode.SYNTHETIC_TAP ||
+                mode == com.webtoapp.data.model.PrimeUserActivationMode.BOTH
+            val needsDpad = mode == com.webtoapp.data.model.PrimeUserActivationMode.DPAD_OK ||
+                mode == com.webtoapp.data.model.PrimeUserActivationMode.BOTH
+
+            if (needsTap) {
+                val now = android.os.SystemClock.uptimeMillis()
+                val downEvent = android.view.MotionEvent.obtain(
+                     now,
+                     now,
+                     android.view.MotionEvent.ACTION_DOWN,
+                     1f,
+                     1f,
+                     0
+                )
+                val upEvent = android.view.MotionEvent.obtain(
+                     now,
+                     now,
+                     android.view.MotionEvent.ACTION_UP,
+                     1f,
+                     1f,
+                     0
+                )
+                try {
+                    webView.dispatchTouchEvent(downEvent)
+                    webView.dispatchTouchEvent(upEvent)
+                } finally {
+                    downEvent.recycle()
+                    upEvent.recycle()
+                }
+            }
+
+            if (needsDpad) {
+                webView.dispatchKeyEvent(
+                    android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_CENTER)
+                )
+                webView.dispatchKeyEvent(
+                    android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_DPAD_CENTER)
+                )
+            }
+
+            primeUserActivationDone[webView] = true
+            AppLogger.d("WebViewManager", "primeUserActivation: dispatched mode=$mode")
+        } catch (e: Exception) {
+
+            AppLogger.w("WebViewManager", "primeUserActivation failed (will not retry)", e)
+            primeUserActivationDone[webView] = true
+        } finally {
+            wtaView?.dispatchingActivationPrimer = false
+        }
+    }
+
+    private fun injectIsolationScript(webView: WebView) {
+        try {
+            val isolationManager = com.webtoapp.core.privacy.IsolationManager.getInitializedInstance() ?: return
+            val script = isolationManager.generateIsolationScript()
+
+            if (script.isNotEmpty()) {
+                webView.evaluateJavascript(script, null)
+                AppLogger.d("WebViewManager", "Isolation script injected")
+            }
+        } catch (e: Exception) {
+            AppLogger.e("WebViewManager", "Isolation script injection failed", e)
+        }
+    }
+
+    private fun injectCompatibilityScripts(
+        webView: WebView,
+        pageUrl: String? = null,
+        conservativeMode: Boolean = shouldUseConservativeScriptMode(pageUrl)
+    ) {
+        val config = currentConfig ?: return
+
+        try {
+            val combinedScript = BrowserCompatibilityScripts.build(config, conservativeMode, adBlocker) {
+                extractHostFromUrl(pageUrl)
+            }
+            if (combinedScript.isNotEmpty()) webView.evaluateJavascript(combinedScript, null)
+            AppLogger.d("WebViewManager", "Browser compatibility scripts injected")
+
+        } catch (e: Exception) {
+            AppLogger.e("WebViewManager", "Compatibility script injection failed", e)
+        }
+    }
+
+    private fun ScriptRunTime.toPluginRunAt(): com.webtoapp.core.plugin.PluginRunAt = when (this) {
+        ScriptRunTime.DOCUMENT_START -> com.webtoapp.core.plugin.PluginRunAt.DOCUMENT_START
+        ScriptRunTime.DOCUMENT_END -> com.webtoapp.core.plugin.PluginRunAt.DOCUMENT_END
+        ScriptRunTime.DOCUMENT_IDLE -> com.webtoapp.core.plugin.PluginRunAt.DOCUMENT_IDLE
+    }
+
+    private fun injectPlugins(
+        webView: WebView,
+        url: String,
+        runAt: ScriptRunTime,
+        appAttachedOnly: Boolean = false
+    ) {
+        if (!pluginsEnabled) return
+        val session = pluginSession ?: return
+        val pluginRunAt = runAt.toPluginRunAt()
+
+        webView.evaluateJavascript("window.__wtaAppLang='${Strings.lang.code}'", null)
+
+        if (runAt == ScriptRunTime.DOCUMENT_START) {
+            injectEarlyCss(webView, url, pluginRunAt)
+        }
+
+        val hcjJs = session.injectionFor(pluginRunAt, url, appAttachedOnly)
+        if (hcjJs.isNotBlank()) {
+            webView.evaluateJavascript(hcjJs, null)
+        }
+
+        val userscripts = session.userscriptsFor(pluginRunAt, url, appAttachedOnly)
+        if (userscripts.isNotEmpty()) {
+            injectUserscriptPlugins(webView, userscripts)
+        }
+
+        val chromeScripts = resolveChromeContentScripts(pluginRunAt, url, appAttachedOnly)
+        if (chromeScripts.isNotEmpty()) {
+            injectChromeExtModules(webView, chromeScripts, runAt)
+        }
+    }
+
+    private fun resolveChromeContentScripts(
+        pluginRunAt: com.webtoapp.core.plugin.PluginRunAt,
+        url: String,
+        appAttachedOnly: Boolean
+    ): List<com.webtoapp.core.extension.ExtensionModule> {
+        val session = pluginSession ?: return emptyList()
+        val moduleRunAt = com.webtoapp.core.extension.ModuleRunTime.valueOf(pluginRunAt.name)
+        return session.chromeExtIds(url, appAttachedOnly).flatMap { extId ->
+            com.webtoapp.core.extension.ChromeExtensionContentScriptRegistry
+                .buildModules(context, extId)
+        }.filter { it.runAt == moduleRunAt && it.matchesUrl(url) }
+    }
+
+    private fun reapplyRequestUserAgent(
+        webView: WebView,
+        isDesktopModeRequested: Boolean
+    ) {
+        val identity = resolvedBrowserIdentity
+        if (identity.userAgent != null) {
+            val stripped = stripWebViewMarker(identity.userAgent)
+            webView.settings.userAgentString = stripped
+            com.webtoapp.core.kernel.KernelFlavorMetadata.apply(
+                webView,
+                com.webtoapp.core.kernel.UserAgentProfileDeriver.derive(stripped) ?: identity.profile
+            )
+            AppLogger.d(
+                "WebViewManager",
+                "Browser identity re-applied (${identity.profile?.flavor?.name ?: "derived-from-UA"}): " +
+                    "${webView.settings.userAgentString.take(80)}..."
+            )
+        } else {
+            val current = webView.settings.userAgentString
+            if (current.isNotBlank()) {
+                val stripped = stripWebViewMarker(current)
+                webView.settings.userAgentString = stripped
+                com.webtoapp.core.kernel.UserAgentProfileDeriver.derive(stripped)?.let { profile ->
+                    com.webtoapp.core.kernel.KernelFlavorMetadata.apply(webView, profile)
+                }
+            }
+        }
+
+        if (!isDesktopModeRequested && identity.userAgent == null) {
+            val hasActiveChromeExt = getActivePluginsForCurrentApp().any { plugin ->
+                plugin.kind == com.webtoapp.core.plugin.PluginKind.CHROME_EXTENSION &&
+                    plugin.chromeExtId.isNotEmpty()
+            }
+            if (hasActiveChromeExt) {
+                val desktopUa = desktopUserAgent()
+                webView.settings.userAgentString = desktopUa
+                com.webtoapp.core.kernel.KernelFlavorMetadata.apply(
+                    webView,
+                    com.webtoapp.core.kernel.UserAgentProfileDeriver.derive(desktopUa)
+                )
+            }
+        }
+
+        try {
+            val isoUa = com.webtoapp.core.privacy.IsolationManager.getInitializedInstance()?.getUserAgent()
+            if (isoUa != null) {
+                webView.settings.userAgentString = stripWebViewMarker(isoUa)
+                com.webtoapp.core.kernel.KernelFlavorMetadata.apply(
+                    webView,
+                    com.webtoapp.core.kernel.UserAgentProfileDeriver.derive(isoUa)
+                )
+            }
+        } catch (e: Exception) {
+            AppLogger.w("WebViewManager", "Isolation UA reapply failed", e)
+        }
+    }
+
+    private fun resolveBrowserIdentityFor(config: WebViewConfig): com.webtoapp.core.kernel.BrowserIdentity =
+        com.webtoapp.core.kernel.BrowserIdentityResolver.resolve(
+            flavor = config.kernelFlavor,
+            legacyMode = config.userAgentMode,
+            customUserAgent = config.customUserAgent,
+            desktopMode = config.desktopMode,
+            desktopUserAgent = if (config.desktopMode) desktopUserAgent() else null,
+            legacyUserAgent = config.userAgent,
+            deviceDisguiseUserAgent = currentDeviceDisguiseConfig
+                ?.takeIf { it.enabled }
+                ?.generateUserAgent()
+        )
+
+    private fun ensureDesktopUaForDeferredChromeExt(webView: WebView): Boolean {
+        val config = currentConfig ?: return false
+        if (isDesktopUaRequested(config)) return false
+        if (resolveBrowserIdentityFor(config).userAgent != null) return false
+        val hasActiveChromeExt = getActivePluginsForCurrentApp().any { plugin ->
+            plugin.kind == com.webtoapp.core.plugin.PluginKind.CHROME_EXTENSION &&
+                plugin.chromeExtId.isNotEmpty()
+        }
+        if (!hasActiveChromeExt) return false
+        val desktopUa = desktopUserAgent()
+        if (webView.settings.userAgentString == desktopUa) return false
+        webView.settings.userAgentString = desktopUa
+        com.webtoapp.core.kernel.KernelFlavorMetadata.apply(
+            webView,
+            com.webtoapp.core.kernel.UserAgentProfileDeriver.derive(desktopUa)
+        )
+        AppLogger.d(
+            "WebViewManager",
+            "Desktop UA auto-enabled (deferred) for active Chrome extension(s); reloading"
+        )
+        webView.reload()
+        return true
+    }
+
+    private fun resolveAllChromeContentScripts(
+        appAttachedOnly: Boolean = false
+    ): List<com.webtoapp.core.extension.ExtensionModule> {
+        val session = pluginSession ?: return emptyList()
+        return session.chromeExtIds("", appAttachedOnly).flatMap { extId ->
+            com.webtoapp.core.extension.ChromeExtensionContentScriptRegistry
+                .buildModules(context, extId)
+        }
+    }
+
+    private fun injectEarlyCss(
+        webView: WebView,
+        url: String,
+        currentRunAt: com.webtoapp.core.plugin.PluginRunAt
+    ) {
+        try {
+            val moduleRunAt = com.webtoapp.core.extension.ModuleRunTime.valueOf(currentRunAt.name)
+            val earlyCssModules = resolveAllChromeContentScripts().filter { module ->
+                module.cssCode.isNotBlank() &&
+                module.runAt != moduleRunAt &&
+                module.matchesUrl(url)
+            }
+            if (earlyCssModules.isEmpty()) return
+
+            val cssBuilder = StringBuilder()
+            for (module in earlyCssModules) {
+                val extId = module.chromeExtId
+                val escapedCss = module.cssCode
+                    .replace("\\", "\\\\")
+                    .replace("`", "\\`")
+                    .replace("\$", "\\\$")
+                cssBuilder.appendLine("""
+                    (function() {
+                        try {
+                            var style = document.createElement('style');
+                            style.setAttribute('data-wta-ext', '$extId');
+                            style.setAttribute('data-wta-early-css', 'true');
+                            style.textContent = `$escapedCss`;
+                            (document.head || document.documentElement).appendChild(style);
+                        } catch(e) { console.warn('[WTA] Early CSS injection error:', e); }
+                    })();
+                """.trimIndent())
+            }
+            webView.evaluateJavascript(cssBuilder.toString(), null)
+            AppLogger.d("WebViewManager", "Early CSS injected for ${earlyCssModules.size} Chrome extension module(s)")
+        } catch (e: Exception) {
+            AppLogger.e("WebViewManager", "Early CSS injection failed", e)
+        }
+    }
+
+    private fun injectChromeExtModules(
+        webView: WebView,
+        modules: List<com.webtoapp.core.extension.ExtensionModule>,
+        runAt: ScriptRunTime
+    ) {
+        try {
+            val extensionGroups = modules.groupBy { it.chromeExtId }
+
+            if (extensionGroups.size == 1) {
+
+                val codeBuilder = StringBuilder()
+
+                if (runAt == ScriptRunTime.DOCUMENT_START) {
+                    codeBuilder.appendLine(com.webtoapp.core.extension.ChromeExtensionMobileCompat.generateCompatScript())
+                    codeBuilder.appendLine()
+                }
+
+                for ((extId, extModules) in extensionGroups) {
+                    val manifestJson = extModules.firstOrNull()?.manifestJson ?: "{}"
+                    codeBuilder.appendLine(
+                        com.webtoapp.core.extension.ChromeExtensionPolyfill.generatePolyfill(
+                            extensionId = extId,
+                            manifestJson = manifestJson,
+                            token = extensionTokenFor(extId)
+                        )
+                    )
+                    codeBuilder.appendLine()
+
+                    appendChromeExtCss(codeBuilder, extId, extModules)
+
+                    appendChromeExtScripts(codeBuilder, extModules)
+                }
+
+                val combinedCode = codeBuilder.toString()
+                if (combinedCode.isNotBlank()) {
+                    webView.evaluateJavascript(combinedCode, null)
+                }
+                AppLogger.d("WebViewManager", "Injected Chrome extension polyfills for ${modules.size} module(s) (${runAt.name})")
+            } else {
+
+                if (runAt == ScriptRunTime.DOCUMENT_START) {
+                    webView.evaluateJavascript(
+                        com.webtoapp.core.extension.ChromeExtensionMobileCompat.generateCompatScript(), null
+                    )
+                }
+                for ((extId, extModules) in extensionGroups) {
+                    val extBuilder = StringBuilder()
+                    val manifestJson = extModules.firstOrNull()?.manifestJson ?: "{}"
+                    extBuilder.appendLine(
+                        com.webtoapp.core.extension.ChromeExtensionPolyfill.generatePolyfill(
+                            extensionId = extId,
+                            manifestJson = manifestJson,
+                            token = extensionTokenFor(extId)
+                        )
+                    )
+                    appendChromeExtCss(extBuilder, extId, extModules)
+                    appendChromeExtScripts(extBuilder, extModules)
+                    webView.evaluateJavascript(extBuilder.toString(), null)
+                }
+                AppLogger.d("WebViewManager", "Injected Chrome extension polyfills for ${modules.size} module(s) across ${extensionGroups.size} extension(s) (${runAt.name})")
+            }
+        } catch (e: Exception) {
+            AppLogger.e("WebViewManager", "Chrome extension module injection failed", e)
+        }
+    }
+
+    private fun appendChromeExtCss(
+        builder: StringBuilder,
+        extId: String,
+        modules: List<com.webtoapp.core.extension.ExtensionModule>
+    ) {
+        modules.filter { it.cssCode.isNotBlank() }.forEach { module ->
+            val escapedCss = module.cssCode
+                .replace("\\", "\\\\")
+                .replace("`", "\\`")
+                .replace("\$", "\\\$")
+            builder.appendLine("""
+                (function() {
+                    try {
+                        var style = document.createElement('style');
+                        style.setAttribute('data-wta-ext', '$extId');
+                        style.textContent = `$escapedCss`;
+                        (document.head || document.documentElement).appendChild(style);
+                    } catch(e) {
+                        console.error('[WebToApp Chrome Ext CSS] ${module.name}:', e);
+                    }
+                })();
+            """.trimIndent())
+            builder.appendLine()
+        }
+    }
+
+    private fun appendChromeExtScripts(
+        builder: StringBuilder,
+        modules: List<com.webtoapp.core.extension.ExtensionModule>
+    ) {
+        for (module in modules) {
+            if (module.code.isBlank()) continue
+
+            if (module.world == "MAIN") {
+
+                builder.appendLine("""
+                    (function() {
+                        if (typeof __INTLIFY_PROD_DEVTOOLS__ === 'undefined') { try { Object.defineProperty(window, '__INTLIFY_PROD_DEVTOOLS__', { value: false, writable: true, configurable: true }); } catch(e){} }
+                        if (typeof __VUE_PROD_DEVTOOLS__ === 'undefined') { try { Object.defineProperty(window, '__VUE_PROD_DEVTOOLS__', { value: false, writable: true, configurable: true }); } catch(e){} }
+                        if (typeof __VUE_OPTIONS_API__ === 'undefined') { try { Object.defineProperty(window, '__VUE_OPTIONS_API__', { value: true, writable: true, configurable: true }); } catch(e){} }
+                        if (typeof __VUE_PROD_HYDRATION_MISMATCH_DETAILS__ === 'undefined') { try { Object.defineProperty(window, '__VUE_PROD_HYDRATION_MISMATCH_DETAILS__', { value: false, writable: true, configurable: true }); } catch(e){} }
+                    })();
+                    try {
+                        ${module.code}
+                    } catch(__extError__) {
+                        console.error('[WebToApp Chrome Ext Error] ${module.name} (MAIN):', __extError__);
+                    }
+                """.trimIndent())
+            } else {
+
+                builder.appendLine("""
+                    (function() {
+                        if (typeof __INTLIFY_PROD_DEVTOOLS__ === 'undefined') { try { Object.defineProperty(window, '__INTLIFY_PROD_DEVTOOLS__', { value: false, writable: true, configurable: true }); } catch(e){} }
+                        if (typeof __VUE_PROD_DEVTOOLS__ === 'undefined') { try { Object.defineProperty(window, '__VUE_PROD_DEVTOOLS__', { value: false, writable: true, configurable: true }); } catch(e){} }
+                        if (typeof __VUE_OPTIONS_API__ === 'undefined') { try { Object.defineProperty(window, '__VUE_OPTIONS_API__', { value: true, writable: true, configurable: true }); } catch(e){} }
+                        if (typeof __VUE_PROD_HYDRATION_MISMATCH_DETAILS__ === 'undefined') { try { Object.defineProperty(window, '__VUE_PROD_HYDRATION_MISMATCH_DETAILS__', { value: false, writable: true, configurable: true }); } catch(e){} }
+                        try {
+                            ${module.code}
+                        } catch(__extError__) {
+                            console.error('[WebToApp Chrome Ext Error] ${module.name}:', __extError__);
+                        }
+                    })();
+                """.trimIndent())
+            }
+            builder.appendLine()
+        }
+    }
+
+    private fun injectUserscriptPlugins(
+        webView: WebView,
+        userscripts: List<com.webtoapp.core.plugin.PluginSession.Resolved>
+    ) {
+        try {
+            ensureUserscriptBootstrap(webView)
+
+            val injectedKeys = userscriptInjectionState.getOrPut(webView) { mutableSetOf() }
+            var injectedCount = 0
+            var skippedCount = 0
+
+            for (resolved in userscripts) {
+                val plugin = resolved.plugin
+                val moduleKey = "${plugin.id}:${plugin.versionName.ifBlank { "0" }}:${plugin.runAt.name}"
+                if (!injectedKeys.add(moduleKey)) {
+                    skippedCount += 1
+                    AppLogger.d(
+                        "WebViewManager",
+                        "Skip duplicate userscript injection: ${plugin.name} key=$moduleKey"
+                    )
+                    continue
+                }
+
+                val scriptInfo = mapOf(
+                    "name" to plugin.name,
+                    "version" to plugin.versionName,
+                    "description" to plugin.description,
+                    "author" to plugin.authorName,
+                    "namespace" to plugin.id
+                )
+
+                val resolvedResources = plugin.resources.mapValues { (name, url) ->
+                    extensionFileManager.getCachedResource(name, url) ?: url
+                }
+
+                val gmAlias = gmBridge?.storageAliasFor(plugin.id) ?: plugin.id
+                val gmToken = gmBridge?.registerScript(plugin.id, plugin.gmGrants) ?: ""
+                val polyfill = com.webtoapp.core.extension.GreasemonkeyBridge.generatePolyfillScript(
+                    scriptId = gmAlias,
+                    grants = plugin.gmGrants,
+                    scriptInfo = scriptInfo,
+                    resources = resolvedResources,
+                    token = gmToken
+                )
+
+                val requireBlocks = plugin.requireUrls.mapNotNull { url ->
+                    (resolved.requireContents[url]
+                        ?: extensionFileManager.getCachedRequire(url))?.let { requireCode ->
+                        url to requireCode
+                    }
+                }
+
+                val totalRequireChars = requireBlocks.sumOf { it.second.length }
+                AppLogger.d(
+                    "WebViewManager",
+                    "Userscript payload: name=${plugin.name}, body=${resolved.mainJs.length}, requires=${requireBlocks.size}, requireChars=$totalRequireChars"
+                )
+
+                webView.evaluateJavascript(buildUserscriptPolyfillEval(plugin.id, polyfill), null)
+
+                requireBlocks.forEachIndexed { index, (_, requireCode) ->
+                    webView.evaluateJavascript(
+                        buildUserscriptRequireEval(plugin.name, plugin.id, index, requireCode),
+                        null
+                    )
+                }
+
+                if (resolved.mainJs.isNotBlank()) {
+                    webView.evaluateJavascript(buildUserscriptModuleEval(plugin.name, plugin.id, resolved.mainJs), null)
+                }
+
+                injectedCount += 1
+            }
+
+            AppLogger.d(
+                "WebViewManager",
+                "Injected $injectedCount userscript plugin(s); skipped $skippedCount duplicate(s)"
+            )
+        } catch (e: Exception) {
+            AppLogger.e("WebViewManager", "Userscript plugin injection failed", e)
+        }
+    }
+
+    private fun ensureUserscriptBootstrap(webView: WebView) {
+        val bootstrap = """
+            (function() {
+                if (window.__WTA_USERSCRIPT_BOOTSTRAPPED__) return;
+                window.__WTA_USERSCRIPT_BOOTSTRAPPED__ = true;
+                window.__WTA_USERSCRIPT_POLYFILLS__ = window.__WTA_USERSCRIPT_POLYFILLS__ || {};
+                window.__WTA_USERSCRIPT_REQUIRE_CACHE__ = window.__WTA_USERSCRIPT_REQUIRE_CACHE__ || {};
+                ${com.webtoapp.core.extension.UserScriptWindowScript.getWindowManagerScript()}
+            })();
+        """.trimIndent()
+        webView.evaluateJavascript(bootstrap, null)
+    }
+
+    private fun buildUserscriptPolyfillEval(
+        scriptId: String,
+        polyfill: String
+    ): String {
+        val encoded = JSONObject.quote(polyfill)
+        return """
+            (function() {
+                window.__WTA_USERSCRIPT_POLYFILLS__ = window.__WTA_USERSCRIPT_POLYFILLS__ || {};
+                if (window.__WTA_USERSCRIPT_POLYFILLS__[${
+                    JSONObject.quote(scriptId)
+                }]) return;
+                window.__WTA_USERSCRIPT_POLYFILLS__[${
+                    JSONObject.quote(scriptId)
+                }] = true;
+                try {
+                    eval($encoded);
+                } catch(__wtaPolyfillError__) {
+                    console.error('[WebToApp Userscript Polyfill Error] ${escapeForJsSingleQuoted(scriptId)}:', __wtaPolyfillError__);
+                }
+            })();
+        """.trimIndent()
+    }
+
+    private fun buildUserscriptRequireEval(
+        moduleName: String,
+        scriptId: String,
+        index: Int,
+        requireCode: String
+    ): String {
+        val encodedScriptId = JSONObject.quote(scriptId)
+        val requireKey = JSONObject.quote("$scriptId#$index")
+        val encodedCode = JSONObject.quote(requireCode)
+        return """
+            (function() {
+                window.__WTA_USERSCRIPT_REQUIRE_CACHE__ = window.__WTA_USERSCRIPT_REQUIRE_CACHE__ || {};
+                if (window.__WTA_USERSCRIPT_REQUIRE_CACHE__[$requireKey]) return;
+                window.__WTA_USERSCRIPT_REQUIRE_CACHE__[$requireKey] = true;
+                try {
+                    eval($encodedCode);
+                } catch(__wtaRequireError__) {
+                    console.error('[WebToApp Userscript Require Error] ${escapeForJsSingleQuoted(moduleName)} (${escapeForJsSingleQuoted(scriptId)}):', __wtaRequireError__);
+                    delete window.__WTA_USERSCRIPT_REQUIRE_CACHE__[$requireKey];
+                }
+            })();
+        """.trimIndent()
+    }
+
+    private fun buildUserscriptModuleEval(
+        moduleName: String,
+        scriptId: String,
+        moduleCode: String
+    ): String {
+        val encodedCode = JSONObject.quote(moduleCode)
+        return """
+            (function() {
+                try {
+                    eval($encodedCode);
+                } catch(__usError__) {
+                    console.error('[WebToApp Userscript Error] ${escapeForJsSingleQuoted(moduleName)} (${escapeForJsSingleQuoted(scriptId)}):', __usError__);
+                }
+            })();
+        """.trimIndent()
+    }
+
+    private fun escapeForJsSingleQuoted(input: String): String {
+        return input
+            .replace("\\", "\\\\")
+            .replace("'", "\\'")
+            .replace("\n", "\\n")
+            .replace("\r", "\\r")
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+    }
+
+    internal fun getNotificationPolyfillScript(): String = NotificationPolyfillHolder.SCRIPT
+
+    private fun loadDeclarativeNetRequestRules(extId: String, manifestJson: String) {
+        try {
+            com.webtoapp.core.extension.DeclarativeNetRequestEngine.clearExtension(extId)
+            com.webtoapp.core.extension.WebRequestBridge.unregisterAll(extId)
+            if (manifestJson.isBlank()) return
+            val manifest = JSONObject(manifestJson)
+            val ruleResources = manifest.optJSONObject("declarative_net_request")
+                ?.optJSONArray("rule_resources")
+                ?: return
+            for (i in 0 until ruleResources.length()) {
+                val resource = ruleResources.optJSONObject(i) ?: continue
+                val enabled = resource.optBoolean("enabled", true)
+                val rulesetId = resource.optString("id", "").trim()
+                val path = resource.optString("path", "").trim().trimStart('/')
+                if (path.isBlank()) continue
+                val url = "chrome-extension://$extId/$path"
+                val response = com.webtoapp.core.extension.ExtensionResourceInterceptor.intercept(context, url)
+                    ?: continue
+                val rulesJson = response.data?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: continue
+                com.webtoapp.core.extension.DeclarativeNetRequestEngine.loadStaticRules(
+                    extensionId = extId,
+                    rulesetId = rulesetId,
+                    path = path,
+                    rulesJson = rulesJson,
+                    enabled = enabled
+                )
+            }
+        } catch (e: Exception) {
+            AppLogger.e("WebViewManager", "Failed to load static DNR rules for $extId", e)
+        }
+    }
+
+    private val chromePanelManagers =
+        java.util.concurrent.ConcurrentHashMap<String, com.webtoapp.core.extension.ExtensionPopupManager>()
+
+    private fun createChromePanelWebView(url: String): WebView? {
+        val activity = context as? Activity ?: return null
+        if (!com.webtoapp.core.extension.ExtensionResourceInterceptor.isExtensionResourceUrl(url)) return null
+        val extId = url.removePrefix("chrome-extension://").substringBefore('/')
+        val pagePath = url.removePrefix("chrome-extension://").substringAfter('/', "")
+        if (extId.isBlank() || pagePath.isBlank()) return null
+        val plugin = getActivePluginsForCurrentApp().firstOrNull {
+            it.kind == com.webtoapp.core.plugin.PluginKind.CHROME_EXTENSION && it.chromeExtId == extId
+        } ?: return null
+        val manager = com.webtoapp.core.extension.ExtensionPopupManager(
+            context = activity,
+            extensionId = extId,
+            popupPath = pagePath,
+            runtime = extensionRuntimes[extId],
+            targetWebViewProvider = { managedWebViews.keys.firstOrNull() },
+            manifestJson = plugin.manifestJson.ifBlank { "{}" },
+            openPopupHandler = { nextExtId, nextPath -> showChromeExtensionPage(nextExtId, nextPath) },
+            openOptionsPageHandler = { nextExtId, nextPath -> showChromeExtensionPage(nextExtId, nextPath) },
+            token = extensionTokenFor(extId)
+        )
+        chromePanelManagers[extId] = manager
+        return manager.createPopupWebView()
+    }
+
+    private fun destroyChromePanelWebViews() {
+        chromePanelManagers.values.forEach { cleanup("extension panel") { it.destroy() } }
+        chromePanelManagers.clear()
+    }
+
+    private fun showChromeExtensionPage(extId: String, pagePath: String) {
+        if (pagePath.isBlank()) {
+            AppLogger.w(
+                "WebViewManager",
+                "Chrome extension $extId has no popup or options page to open"
+            )
+            return
+        }
+        val activity = context as? Activity ?: return
+        val primaryPlugin = getActivePluginsForCurrentApp().firstOrNull {
+            it.kind == com.webtoapp.core.plugin.PluginKind.CHROME_EXTENSION &&
+                it.chromeExtId == extId
+        } ?: return
+
+        activity.runOnUiThread {
+            extensionPopupDialogs.remove(extId)?.dismiss()
+
+            val popupManager = com.webtoapp.core.extension.ExtensionPopupManager(
+                context = activity,
+                extensionId = extId,
+                popupPath = pagePath,
+                runtime = extensionRuntimes[extId],
+                targetWebViewProvider = { managedWebViews.keys.firstOrNull() },
+                manifestJson = primaryPlugin.manifestJson.ifBlank { "{}" },
+                openPopupHandler = { nextExtId, nextPath -> showChromeExtensionPage(nextExtId, nextPath) },
+                openOptionsPageHandler = { nextExtId, nextPath -> showChromeExtensionPage(nextExtId, nextPath) },
+                token = extensionTokenFor(extId)
+            )
+            val popupWebView = popupManager.createPopupWebView()
+            val dialog = Dialog(activity).apply {
+                setContentView(
+                    popupWebView,
+                    ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                )
+                window?.setLayout(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                setOnDismissListener {
+                    popupManager.destroy()
+                    extensionPopupDialogs.remove(extId)
+                }
+            }
+            extensionPopupDialogs[extId] = dialog
+            dialog.show()
+        }
+    }
+
+    private fun injectNotificationPolyfill(webView: WebView) {
+        try {
+            val script = getNotificationPolyfillScript()
+            webView.evaluateJavascript(script, null)
+            AppLogger.d("WebViewManager", "Notification polyfill injected early")
+        } catch (e: Exception) {
+            AppLogger.e("WebViewManager", "Notification polyfill injection failed", e)
+        }
+    }
+}

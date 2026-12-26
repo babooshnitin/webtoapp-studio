@@ -1,0 +1,122 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="../../plugin-ui/panel.css">
+<style>
+.times {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  text-align: center;
+  padding: 10px 0;
+}
+.times > div + div {
+  border-inline-start: 1px solid var(--line);
+}
+.group {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 18px;
+}
+.group > .row:nth-child(2) {
+  border: 0;
+}
+.group > .row {
+  font-size: 14px;
+  min-height: 46px;
+}
+</style>
+<script type="hcj/page">
+;(function () {
+  'use strict'
+
+  function report() {
+    const nav = performance.getEntriesByType('navigation')[0]
+    const perf = nav || performance.timing
+    const offset = nav ? 0 : perf.navigationStart
+    const ms = (key) => (perf[key] > offset ? Math.round(perf[key] - offset) : null)
+    const counts = {}
+    for (const [key, selector] of Object.entries({
+      scripts: 'script[src]',
+      css: 'link[rel="stylesheet"]',
+      image: 'img',
+      links: 'a[href]',
+      forms: 'form',
+      frames: 'iframe',
+      video: 'video',
+      audio: 'audio'
+    })) {
+      counts[key] = document.querySelectorAll(selector).length
+    }
+    const resources = performance.getEntriesByType('resource')
+    return {
+      lang: hcj.lang,
+      title: document.title,
+      host: location.host,
+      viewport: innerWidth + ' × ' + innerHeight,
+      timing: {
+        load: ms('loadEventEnd'),
+        dom: ms('domContentLoadedEventEnd'),
+        response: ms('responseStart')
+      },
+      counts,
+      resources: resources.length
+    }
+  }
+  hcj.panel.onMessage(() => hcj.panel.send(report()))
+})()
+</script>
+</head>
+<body>
+<main></main>
+<div id="notice" role="status"></div>
+<script src="../../plugin-ui/panel.js"></script>
+<script>
+connect(
+  {
+    load: '页面加载|Page load|تحميل الصفحة|Carga|Carga|Chargement|Ladezeit|Загрузка|読み込み|로드',
+    response:
+      '首字节|First byte|أول بايت|Primeiro byte|Primer byte|Premier octet|Erstes Byte|Первый байт|最初のバイト|첫 바이트',
+    resources:
+      '资源请求|Resources|الموارد|Recursos|Recursos|Ressources|Ressourcen|Ресурсы|リソース|리소스',
+    scripts:
+      '外部脚本|Scripts|البرامج النصية|Scripts|Scripts|Scripts|Skripte|Скрипты|スクリプト|스크립트',
+    links: '链接|Links|الروابط|Links|Enlaces|Liens|Links|Ссылки|リンク|링크',
+    forms: '表单|Forms|النماذج|Formulários|Formularios|Formulaires|Formulare|Формы|フォーム|양식',
+    frames: '内嵌框架|Frames|الإطارات|Quadros|Marcos|Cadres|Frames|Фреймы|フレーム|프레임'
+  },
+  (m) => {
+    const hero = box(
+      'hero',
+      el('strong', '', m.title || m.host),
+      el('small', '', m.host + ' · ' + m.viewport)
+    )
+    const times = box('times')
+    for (const [key, value] of Object.entries(m.timing))
+      times.append(
+        box(
+          '',
+          el('div', 'value', value == null ? '—' : value),
+          el('small', '', (key === 'dom' ? 'DOM' : t(key)) + ' · ms')
+        )
+      )
+    const stats = box('group')
+    for (const [key, value] of Object.entries(m.counts))
+      stats.append(box('row', el('span', 'grow', key === 'css' ? 'CSS' : t(key)), el('b', '', value)))
+    root.replaceChildren(
+      hero,
+      times,
+      heading(t('resources') + ' · ' + m.resources),
+      stats,
+      box(
+        'tools',
+        btn(t('refresh'), () => send('refresh'), '', 'refresh'),
+        btn(t('copy') + ' JSON', () => copyText(JSON.stringify(m, null, 2)), 'primary', 'copy')
+      )
+    )
+  }
+)
+</script>
+</body>
+</html>

@@ -1,0 +1,282 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script type="hcj/page">
+;(function () {
+  'use strict'
+
+  if (window.top !== window.self) return
+  if (typeof window.__wtaPageMenuInit === 'function') window.__wtaPageMenuInit()
+
+  function normalize(raw) {
+    const value = String(raw || '').trim()
+    if (!value || /[\u0000-\u001f]/.test(value)) return ''
+    try {
+      const url = new URL(/^https?:\/\//i.test(value) ? value : 'https://' + value)
+      if (
+        url.username ||
+        url.password ||
+        (/^[a-z][\w+.-]*:(?!\d+(?:\/|$))/i.test(value) && !/^https?:\/\//i.test(value))
+      )
+        return ''
+      return url.href
+    } catch (e) {
+      return ''
+    }
+  }
+
+  const words = {
+    menu: '页面菜单|Page menu|قائمة الصفحة|Menu da página|Menú de página|Menu de page|Seitenmenü|Меню страницы|ページメニュー|페이지 메뉴',
+    back: '后退|Back|رجوع|Voltar|Atrás|Retour|Zurück|Назад|戻る|뒤로',
+    forward: '前进|Forward|تقدم|Avançar|Adelante|Suivant|Vorwärts|Вперёд|進む|앞으로',
+    reload: '刷新|Refresh|تحديث|Atualizar|Actualizar|Actualiser|Aktualisieren|Обновить|更新|새로고침',
+    go: '前往|Go|انتقال|Ir|Ir|Aller|Los|Перейти|移動|이동',
+    share:
+      '分享链接|Share link|مشاركة|Compartilhar|Compartir|Partager|Teilen|Поделиться|リンクを共有|공유',
+    external:
+      '外部打开|Open externally|فتح خارجي|Abrir fora|Abrir fuera|Ouvrir ailleurs|Extern öffnen|Открыть в браузере|外部で開く|외부에서 열기',
+    hide: '隐藏悬浮球|Hide handle|إخفاء الزر|Ocultar botão|Ocultar botón|Masquer le bouton|Taste ausblenden|Скрыть кнопку|ボタンを隠す|버튼 숨기기',
+    clear:
+      '清除数据|Clear data|مسح البيانات|Limpar dados|Borrar datos|Effacer les données|Daten löschen|Очистить данные|データ削除|데이터 삭제',
+    warning:
+      '清除所有网站的浏览数据？你可能会退出登录。|Clear browsing data for all sites? You may be signed out.|مسح بيانات كل المواقع؟ قد يتم تسجيل خروجك.|Limpar dados de todos os sites? Sua sessão pode terminar.|¿Borrar datos de todos los sitios? Se podría cerrar tu sesión.|Effacer les données de tous les sites ? Vous pourriez être déconnecté.|Daten aller Websites löschen? Dies kann dich abmelden.|Удалить данные всех сайтов? Может потребоваться вход.|全サイトのデータを消去しますか？ログアウトする場合があります。|모든 사이트 데이터를 지울까요? 로그아웃될 수 있습니다.',
+    failed:
+      '无法清除全部数据|Some data could not be cleared|تعذر مسح كل البيانات|Falha ao limpar dados|No se pudo borrar todo|Suppression incomplète|Löschen unvollständig|Удалены не все данные|一部を削除できません|일부 데이터 삭제 실패',
+    invalid:
+      '网址无效|Invalid URL|رابط غير صالح|URL inválida|URL no válida|URL invalide|Ungültige URL|Неверный URL|無効な URL|잘못된 URL',
+    close: '关闭|Close|إغلاق|Fechar|Cerrar|Fermer|Schließen|Закрыть|閉じる|닫기',
+    exit: '退出应用|Exit app|خروج|Sair|Salir|Quitter|Beenden|Выйти|終了|종료'
+  }
+  const i = ['zh', 'en', 'ar', 'pt', 'es', 'fr', 'de', 'ru', 'ja', 'ko'].indexOf(hcj.lang.split('-')[0])
+  const t = (key) => words[key].split('|')[i < 0 ? 1 : i]
+  const host = document.createElement('div')
+  host.id = 'hcj-page-menu-root'
+  host.style.cssText =
+    'all:initial!important;position:fixed!important;z-index:2147483646!important;top:0;left:0'
+  const shadow = host.attachShadow({ mode: 'closed' })
+  const style = document.createElement('style')
+  style.textContent = `
+    #ball,dialog {
+      --action:#4355b9;
+      --on-action:#fff;
+      --paper:#eeeef4;
+      --ink:#1b1c23;
+      --tile:#dee0ff;
+      --error:#8a1d1d;
+    }
+    @media (prefers-color-scheme:dark) {
+      #ball,dialog {
+        --action:#bac3ff;
+        --on-action:#08218a;
+        --paper:#282931;
+        --ink:#dfe0e8;
+        --tile:#2b3d9e;
+        --error:#e7a3a3;
+      }
+    }
+    button,input,dialog{font:500 15px/1.4 system-ui;color:inherit;box-sizing:border-box;border:none}
+    button,input{min-height:46px;background:var(--tile);border-radius:14px;padding:10px;overflow-wrap:anywhere}
+    button{cursor:pointer}
+    svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+    .nav button,.grid button{display:flex;align-items:center;justify-content:center;gap:6px;min-width:0}
+    .nav button{flex-direction:column}
+    .grid button{flex-wrap:wrap}
+    .nav button:dir(rtl) svg{transform:scaleX(-1)}
+    button:disabled{opacity:.45}
+    button:active{opacity:.72}
+    #ball{width:48px;height:48px;position:fixed;background:var(--action);color:var(--on-action);box-shadow:0 3px 12px #0003;border:1px solid #ffffff66;border-radius:50%;touch-action:none;font-size:22px;line-height:1}
+    dialog{position:fixed;inset:0;margin:auto auto 12px;width:min(420px,94vw);max-height:85vh;overflow:auto;background:var(--paper);color:var(--ink);padding:18px;border-radius:24px;box-shadow:0 8px 42px #0003}
+    dialog::backdrop{background:#10173080}
+    .row{display:flex;gap:8px;align-items:center;margin-bottom:12px}
+    input,strong{flex:1;min-width:0}
+    strong{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+    .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+    .nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-bottom:12px}
+    .primary{background:var(--action);color:var(--on-action)}
+    .clear{margin-top:12px;background:transparent;color:var(--error);width:100%}
+    .danger{background:#a22b2a;color:white}
+    input {background:var(--paper);border:1px solid var(--action)}
+    :focus-visible {outline:2px solid var(--action);outline-offset:2px}
+  `
+  function button(label, action, cls = '') {
+    const node = document.createElement('button')
+    node.type = 'button'
+    node.className = cls
+    node.textContent = label
+    node.onclick = (e) => {
+      if (e.isTrusted) action()
+    }
+    return node
+  }
+  function group(cls, ...children) {
+    const node = document.createElement('div')
+    node.className = cls
+    node.append(...children)
+    return node
+  }
+  const dialog = document.createElement('dialog')
+  dialog.dir = i === 2 ? 'rtl' : 'ltr'
+  dialog.setAttribute('aria-label', t('menu'))
+  const ball = button('☰', () => {
+    if (!moved) openMenu()
+    moved = false
+  })
+  ball.id = 'ball'
+  ball.setAttribute('aria-label', t('menu'))
+  ball.hidden = hcj.config.get('hidden', false)
+  shadow.append(style, ball, dialog)
+  function place(x, y) {
+    ball.style.left = Math.max(4, Math.min(innerWidth - 52, x)) + 'px'
+    ball.style.top = Math.max(4, Math.min(innerHeight - 52, y)) + 'px'
+  }
+  function mount() {
+    if (!host.isConnected) document.documentElement.append(host)
+    place(innerWidth * hcj.config.get('ballX', 1), innerHeight * hcj.config.get('ballY', 0.4))
+  }
+  let drag,
+    moved = false
+  ball.onpointerdown = (e) => {
+    if (!e.isPrimary) return
+    moved = false
+    drag = { x: e.clientX, y: e.clientY }
+    ball.setPointerCapture(e.pointerId)
+  }
+  ball.onpointermove = (e) => {
+    if (!drag) return
+    if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 6) moved = true
+    if (moved) place(e.clientX - 24, e.clientY - 24)
+  }
+  ball.onpointerup = (e) => {
+    drag = null
+    if (!moved) return
+    place(e.clientX > innerWidth / 2 ? innerWidth : 0, e.clientY - 24)
+    hcj.config.set('ballX', parseFloat(ball.style.left) / innerWidth)
+    hcj.config.set('ballY', parseFloat(ball.style.top) / innerHeight)
+  }
+  ball.onpointercancel = () => {
+    drag = null
+    mount()
+  }
+  function close() {
+    dialog.close()
+  }
+  const glyphs = {
+    back: 'M20 12H4m7-7-7 7 7 7',
+    forward: 'M4 12h16m-7-7 7 7-7 7',
+    reload: 'M20 10a8 8 0 1 0-2 7M20 4v6h-6',
+    share: 'M12 15V3m-5 5 5-5 5 5M5 12H3v9h18v-9h-2',
+    external: 'M14 3h7v7M21 3L10 14M9 5H4v15h15v-5',
+    hide: 'M3 3l18 18M9 5a11 11 0 0 1 13 7l-3 4M5 7l-3 5a12 12 0 0 0 14 6',
+    exit: 'M10 4H4v16h6M9 12h12m-5-5 5 5-5 5'
+  }
+  function item(key, action, cls) {
+    const node = button(
+      t(key),
+      () => {
+        close()
+        action()
+      },
+      cls
+    )
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    const path = document.createElementNS(svg.namespaceURI, 'path')
+    path.setAttribute('d', glyphs[key])
+    svg.setAttribute('viewBox', '0 0 24 24')
+    svg.setAttribute('aria-hidden', 'true')
+    svg.append(path)
+    node.prepend(svg)
+    return node
+  }
+  function confirmClear() {
+    const info = document.createElement('p')
+    info.textContent = t('warning')
+    const confirm = button(t('clear'), clear, 'danger')
+    confirm.disabled = true
+    setTimeout(() => (confirm.disabled = false), 450)
+    dialog.replaceChildren(info, group('grid', button(t('close'), openMenu), confirm))
+    function clear() {
+      if (!hcj.clearData()) {
+        info.textContent = t('failed')
+        return
+      }
+      try {
+        localStorage.clear()
+        sessionStorage.clear()
+      } catch (e) {
+        console.warn(e)
+      }
+      close()
+      setTimeout(() => location.reload(), 800)
+    }
+  }
+  function openMenu() {
+    const title = document.createElement('strong')
+    title.textContent = document.title || location.host || t('menu')
+    const input = document.createElement('input')
+    input.type = 'url'
+    input.value = location.href
+    input.dir = 'ltr'
+    input.setAttribute('aria-label', 'URL')
+    function jump() {
+      const url = normalize(input.value)
+      if (!url) {
+        input.setCustomValidity(t('invalid'))
+        input.reportValidity()
+        return
+      }
+      close()
+      location.assign(url)
+    }
+    input.oninput = () => input.setCustomValidity('')
+    input.onkeydown = (e) => {
+      if (e.key === 'Enter' && !e.isComposing) jump()
+    }
+    dialog.replaceChildren(
+      group('row', title, button(t('close'), close)),
+      group('row', input, button(t('go'), jump, 'primary')),
+      group(
+        'nav',
+        item('back', () => history.back()),
+        item('reload', () => location.reload()),
+        item('forward', () => history.forward())
+      ),
+      group(
+        'grid',
+        item('share', () => hcj.share(title.textContent, '', location.href)),
+        item('external', () => hcj.openExternal(location.href)),
+        item('hide', () => {
+          ball.hidden = true
+          hcj.config.set('hidden', true)
+        }),
+        item('exit', () => hcj.exitApp())
+      ),
+      button(t('clear'), confirmClear, 'clear')
+    )
+    if (!dialog.open) dialog.showModal()
+  }
+  dialog.onclick = (e) => {
+    if (e.target !== dialog) return
+    const r = dialog.getBoundingClientRect()
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) close()
+  }
+  window.__wtaPageMenuInit = () => {
+    window.removeEventListener('resize', mount)
+    host.remove()
+  }
+  window.addEventListener('resize', mount)
+  hcj.on('navigate', mount)
+  hcj.on('action', () => {
+    mount()
+    ball.hidden = false
+    hcj.config.set('hidden', false)
+    dialog.open ? close() : openMenu()
+  })
+  mount()
+})()
+</script>
+</head>
+<body>
+</body>
+</html>

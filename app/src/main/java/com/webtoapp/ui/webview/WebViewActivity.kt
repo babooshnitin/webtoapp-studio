@@ -1,0 +1,3758 @@
+package com.webtoapp.ui.webview
+
+import com.webtoapp.data.model.mediaReadKinds
+import com.webtoapp.core.webview.PageEdgeColors
+import com.webtoapp.core.sample.SampleColors
+import com.webtoapp.core.apkbuilder.isWebProject
+import com.webtoapp.core.apkbuilder.buildMultiWebPreview
+import com.webtoapp.core.apkbuilder.withPreviewBrowserSettings
+import com.webtoapp.core.shell.forDevice
+import com.webtoapp.core.engine.BrowserSurface
+import com.webtoapp.core.webview.BackgroundMediaRuntime
+import com.webtoapp.core.engine.EngineViewFactory
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.webtoapp.ui.components.AutoRefreshCountdownChip
+import com.webtoapp.ui.components.rememberAutoRefreshController
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.ActivityManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import com.webtoapp.core.host.AdvancedAppTypes
+import com.webtoapp.core.logging.AppLogger
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.*
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.lifecycleScope
+import com.webtoapp.ui.components.WebSwipeRefreshLayout
+import com.webtoapp.WebToAppApplication
+import com.webtoapp.core.announcement.AnnouncementManager
+import com.webtoapp.core.announcement.enabledAnnouncement
+import com.webtoapp.core.apkbuilder.buildTranslateBlock
+import com.webtoapp.core.apkbuilder.orderedBgmTracks
+import com.webtoapp.core.apkbuilder.previewBgmConfig
+import com.webtoapp.ui.shared.VisibleTabs
+import com.webtoapp.ui.shared.configureEdgeToEdge
+import com.webtoapp.ui.shell.AnnouncementEffects
+import com.webtoapp.ui.shell.BgmOverlays
+import com.webtoapp.ui.shell.rememberBgmPlayerState
+import com.webtoapp.ui.shell.shouldTranslatePage
+import com.webtoapp.ui.shell.BrowserChromeBar
+import com.webtoapp.ui.shell.BrowserChromeHost
+import com.webtoapp.ui.shell.BrowserInputPanels
+import com.webtoapp.ui.shell.LocalBrowserChromeHost
+import com.webtoapp.ui.shell.LocalMultiWebPluginEntry
+import com.webtoapp.core.webview.HtmlRuntimeLoadInspector
+import com.webtoapp.core.port.PortConflictException
+import com.webtoapp.core.port.PortManager
+import com.webtoapp.core.webview.LocalHttpServer
+import com.webtoapp.core.webview.LongPressHandler
+import com.webtoapp.core.webview.LongPressHapticGate
+import com.webtoapp.core.webview.VideoPosterCompat
+import com.webtoapp.core.webview.WebViewCallbacks
+import com.webtoapp.core.webview.WebViewManager
+import com.webtoapp.core.host.HostRuntimePrefs
+import com.webtoapp.core.i18n.Strings
+import com.webtoapp.data.model.DisplayCutoutMode
+import com.webtoapp.data.model.KeyboardAdjustMode
+import com.webtoapp.data.model.LongPressMenuStyle
+import com.webtoapp.data.model.HtmlLoadMode
+import com.webtoapp.data.model.SplashOrientation
+import com.webtoapp.data.model.SplashType
+import com.webtoapp.data.model.AppType
+import com.webtoapp.data.model.WebApp
+import com.webtoapp.data.model.forBrowserLaunch
+import com.webtoapp.data.model.SwipeRefreshZone
+import com.webtoapp.data.model.withNotificationPolyfill
+import com.webtoapp.data.model.hasAnyToolbarItem
+import com.webtoapp.data.model.isBrowserToolbarVisible
+import com.webtoapp.data.model.resolveToolbarButtons
+import android.content.pm.ActivityInfo
+import com.webtoapp.ui.animation.HostPreviewMotion
+import com.webtoapp.ui.design.WtaButton
+import com.webtoapp.ui.design.WtaFadeIn
+import com.webtoapp.ui.design.WtaFadeOut
+import com.webtoapp.ui.design.WtaLoadingIndicator
+import com.webtoapp.ui.appearance.HostAppearanceTheme
+import com.webtoapp.util.DownloadHelper
+import com.webtoapp.util.sha256
+import com.webtoapp.core.host.fitInTransparentSquare
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.webtoapp.ui.shared.PageEdgeChrome
+import com.webtoapp.ui.components.StatusBarOverlay
+import com.webtoapp.ui.components.rememberStatusBarImage
+import com.webtoapp.ui.shared.StatusBarAppearance
+import com.webtoapp.ui.shared.WindowHelper
+import com.webtoapp.ui.shared.resolveStatusBarAppearance
+import com.webtoapp.ui.shared.stableTopForeground
+import com.webtoapp.ui.shared.effectiveBottomContentPadding
+import com.webtoapp.ui.shared.pageEdgeBands
+import com.webtoapp.ui.shared.webViewScaffoldInsets
+import com.webtoapp.ui.shell.ConsoleLevel
+import com.webtoapp.ui.shell.ConsoleLogEntry
+import com.webtoapp.ui.shell.ConsolePanel
+import com.webtoapp.ui.shell.ShellWebViewNavigation
+import com.webtoapp.ui.shell.GeolocationPermissionsSingleton
+import java.io.File
+import com.webtoapp.core.stats.AppUsageTracker
+import com.webtoapp.ui.components.announcement.toUiTemplate
+
+private fun isOwnInjectionMarker(message: String): Boolean =
+    message.startsWith("[UserScript:") || message.startsWith("[WebToApp") ||
+        message.startsWith("[WTA]") || message.startsWith("[wta-")
+
+private const val CONSOLE_LOG_CAP = 500
+
+private const val RECENTS_ICON_MAX_PX = 144
+
+@Suppress("DEPRECATION")
+internal fun recentsTaskDescription(
+    label: String,
+    icon: Bitmap?
+): ActivityManager.TaskDescription {
+    val scaled = icon?.let(::scaleRecentsIcon)
+    return if (scaled != null) {
+        ActivityManager.TaskDescription(label, scaled)
+    } else {
+        ActivityManager.TaskDescription(label)
+    }
+}
+
+private fun scaleRecentsIcon(source: Bitmap): Bitmap {
+    val size = minOf(maxOf(source.width, source.height), RECENTS_ICON_MAX_PX)
+    val square = source.fitInTransparentSquare(size)
+    if (square !== source) source.recycle()
+    return square
+}
+
+open class WebViewActivity : AppCompatActivity() {
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        com.webtoapp.util.ApkDownloadHandoff.onUserInteraction(this)
+    }
+
+    companion object {
+        internal const val STATE_PREVIEW_OWNER = "wta_preview_state_owner"
+
+        internal fun browserStateForTarget(state: Bundle?, owner: String?): Bundle? =
+            if (owner != null && state?.getString(STATE_PREVIEW_OWNER) == owner) {
+                com.webtoapp.core.webview.WebViewRestoreGuard.readActivityState(state)
+            } else null
+
+        private const val EXTRA_APP_ID = "app_id"
+        private const val EXTRA_URL = "url"
+        private const val EXTRA_TEST_URL = "test_url"
+        private const val EXTRA_TEST_MODULE_IDS = "test_module_ids"
+        private const val EXTRA_PREVIEW_APP_JSON = "preview_app_json"
+
+        internal const val EXTRA_SHORTCUT_TASK = "shortcut_task"
+
+        internal const val EXTRA_SHARED_TASK_PREVIEW = "shared_task_preview"
+
+        internal fun sessionKeyForDocument(intent: Intent): String? =
+            intent.getStringExtra("wta_preview_session") ?: intent.dataString
+
+        fun start(context: Context, appId: Long) {
+            HostPreviewMotion.launch(
+                context,
+                buildLaunchIntent(context, documentUri = Uri.parse("webtoapp://webapp/$appId")) {
+                    putExtra(EXTRA_APP_ID, appId)
+                }
+            )
+        }
+
+        fun startWithUrl(context: Context, url: String) {
+            HostPreviewMotion.launch(
+                context,
+                buildLaunchIntent(context, documentUri = Uri.parse("webtoapp://url/${url.hashCode()}")) {
+                    putExtra(EXTRA_URL, url)
+                }
+            )
+        }
+
+        fun startPreview(context: Context, webAppJson: String) {
+            HostPreviewMotion.launch(
+                context,
+                buildLaunchIntent(
+                    context,
+                    documentUri = Uri.parse("webtoapp://preview/${webAppJson.hashCode()}")
+                ) {
+                    putExtra(EXTRA_PREVIEW_APP_JSON, webAppJson)
+                }
+            )
+        }
+
+        fun startForTest(context: Context, testUrl: String, moduleIds: List<String>) {
+            HostPreviewMotion.launch(
+                context,
+                buildLaunchIntent(context, documentUri = Uri.parse("webtoapp://test/${testUrl.hashCode()}")) {
+                    putExtra(EXTRA_TEST_URL, testUrl)
+                    putStringArrayListExtra(EXTRA_TEST_MODULE_IDS, ArrayList(moduleIds))
+                }
+            )
+        }
+
+        fun buildLaunchIntent(
+            context: Context,
+            separateTasks: Boolean = HostRuntimePrefs.getInstance(context).isSeparateTasksEnabledBlocking(),
+            documentUri: Uri? = null,
+            configure: Intent.() -> Unit
+        ): Intent {
+            val target = if (separateTasks) {
+                WebViewDocumentActivity::class.java
+            } else {
+                WebViewActivity::class.java
+            }
+            return Intent(context, target).apply {
+                action = Intent.ACTION_VIEW
+                configure()
+                if (separateTasks) {
+                    if (documentUri != null) {
+                        data = documentUri
+                    }
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_DOCUMENT or
+                            Intent.FLAG_ACTIVITY_NEW_TASK
+                    )
+                } else {
+                    data = null
+                    putExtra(EXTRA_SHARED_TASK_PREVIEW, true)
+                    if (context !is Activity) {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                }
+            }
+        }
+
+        fun buildShortcutLaunchIntent(context: Context, appId: Long): Intent {
+            return buildLaunchIntent(
+                context = context,
+                separateTasks = true,
+                documentUri = Uri.parse("webtoapp://webapp/$appId")
+            ) {
+                putExtra(EXTRA_APP_ID, appId)
+                putExtra(EXTRA_SHORTCUT_TASK, true)
+            }.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+
+        internal fun shouldDetachExternalLaunch(
+            isDocumentActivity: Boolean,
+            isTaskRoot: Boolean,
+            intent: Intent,
+        ): Boolean {
+            if (isDocumentActivity || isTaskRoot) return false
+            if (intent.getBooleanExtra(EXTRA_SHARED_TASK_PREVIEW, false)) return false
+            if (intent.flags and Intent.FLAG_ACTIVITY_NEW_TASK == 0) return false
+            if (intent.hasExtra(EXTRA_PREVIEW_APP_JSON)) return false
+            return intent.getLongExtra(EXTRA_APP_ID, -1L) > 0L
+        }
+    }
+
+    private var webView: WebView? = null
+    internal var nativeBridge: com.webtoapp.core.webview.NativeBridge? = null
+    internal var browserSurface: BrowserSurface? = null
+    internal var customView by mutableStateOf<View?>(null)
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    internal var mediaSessionBridge: com.webtoapp.core.webview.MediaSessionBridge? = null
+    internal var geckoMediaAdapter: com.webtoapp.core.engine.GeckoMediaSessionAdapter? = null
+    internal val backgroundMedia = BackgroundMediaRuntime(
+        webView = { webView },
+        surface = { browserSurface }
+    )
+
+    private val capturePermission = com.webtoapp.core.webview.CapturePermissionBridge()
+    private var pendingEnginePermissionCallback: ((Boolean) -> Unit)? = null
+    private var pendingGeolocationOrigin: String? = null
+    private var pendingGeolocationCallback: GeolocationPermissions.Callback? = null
+    private val pendingLocationAccessCallbacks = mutableListOf<(Boolean) -> Unit>()
+    internal var geolocationPolicy: String = "ALWAYS_ASK"
+    internal var geolocationAccuracy: String = "COARSE"
+
+    internal var enableBackStatePreservation: Boolean = false
+
+    private var activeFollowSystemDarkMode: Boolean? = null
+
+    private var resolvedSavedApp: WebApp? = null
+
+    private var immersiveFullscreenEnabled: Boolean = false
+    private var showStatusBarInFullscreen: Boolean = false
+    internal var hideStatusBarInVideoFullscreen: Boolean = true
+    internal var showNavigationBarInFullscreen: Boolean = false
+
+    private var originalOrientationBeforeFullscreen: Int = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    internal var fullscreenVideoOrientation: com.webtoapp.data.model.FullscreenVideoOrientation = com.webtoapp.data.model.FullscreenVideoOrientation.AUTO_SENSOR_LANDSCAPE
+
+    private var statusBarColorMode: com.webtoapp.data.model.StatusBarColorMode = com.webtoapp.data.model.StatusBarColorMode.TRANSPARENT
+    private var statusBarCustomColor: String? = null
+    private var statusBarDarkIcons: Boolean? = null
+    private var statusBarBackgroundType: com.webtoapp.data.model.StatusBarBackgroundType = com.webtoapp.data.model.StatusBarBackgroundType.COLOR
+
+    private var statusBarColorModeDark: com.webtoapp.data.model.StatusBarColorMode = com.webtoapp.data.model.StatusBarColorMode.TRANSPARENT
+    private var statusBarCustomColorDark: String? = null
+    private var statusBarDarkIconsDark: Boolean? = null
+    private var statusBarBackgroundTypeDark: com.webtoapp.data.model.StatusBarBackgroundType = com.webtoapp.data.model.StatusBarBackgroundType.COLOR
+    private var statusBarAppearance: StatusBarAppearance? = null
+    internal var keyboardAdjustMode: KeyboardAdjustMode = KeyboardAdjustMode.RESIZE
+    internal var displayCutoutMode: DisplayCutoutMode = DisplayCutoutMode.SHORT_EDGES
+
+    private var currentIsDarkTheme: Boolean = false
+
+    private fun refreshStatusBarAppearance() {
+        if (customView == null) {
+            if (!immersiveFullscreenEnabled || showStatusBarInFullscreen) statusBarAppearance?.applyTo(this)
+            if (!immersiveFullscreenEnabled || showNavigationBarInFullscreen) applyPageEdgeNavigation(currentIsDarkTheme)
+        }
+    }
+
+    private fun applyPageEdgeNavigation(isDark: Boolean) {
+        val mode = if (isDark) statusBarColorModeDark else statusBarColorMode
+        val custom = if (isDark) statusBarCustomColorDark else statusBarCustomColor
+        val navigation = statusBarAppearance?.navigation ?: com.webtoapp.ui.shared.PageEdgeChrome.resolveNavigationBar(
+            mode = mode.name,
+            sampleBottom = null,
+            custom = custom,
+            darkIcons = if (isDark) statusBarDarkIconsDark else statusBarDarkIcons,
+            themeColor = android.graphics.Color.parseColor(com.webtoapp.ui.shared.PageEdgeChrome.themeHex(isDark)),
+            classicWindow = WindowHelper.isClassicKeyboardResize(keyboardAdjustMode)
+        )
+        navigation.applyTo(this)
+    }
+
+    private fun applyImmersiveFullscreen(enabled: Boolean, hideNavBar: Boolean? = null, isDarkTheme: Boolean = currentIsDarkTheme) {
+        val shouldHideNavBar = hideNavBar ?: !showNavigationBarInFullscreen
+        val effectiveColorMode = if (isDarkTheme) statusBarColorModeDark else statusBarColorMode
+        val effectiveCustomColor = if (isDarkTheme) statusBarCustomColorDark else statusBarCustomColor
+        val effectiveShowStatusBar = showStatusBarInFullscreen &&
+            !(hideStatusBarInVideoFullscreen && customView != null)
+        WindowHelper.applyImmersiveFullscreen(
+            activity = this,
+            enabled = enabled,
+            hideNavBar = shouldHideNavBar,
+            isDarkTheme = isDarkTheme,
+            showStatusBar = effectiveShowStatusBar,
+            statusBarColorMode = effectiveColorMode.name,
+            statusBarCustomColor = effectiveCustomColor,
+            statusBarDarkIcons = if (isDarkTheme) statusBarDarkIconsDark else statusBarDarkIcons,
+            statusBarBgType = if (isDarkTheme) statusBarBackgroundTypeDark.name else statusBarBackgroundType.name,
+            keyboardAdjustMode = keyboardAdjustMode,
+            displayCutoutMode = displayCutoutMode,
+            tag = "WebViewActivity",
+            statusBarAppearance = statusBarAppearance
+        )
+        if (!enabled || !shouldHideNavBar) applyPageEdgeNavigation(isDarkTheme)
+    }
+
+    private fun updateWindowConfig(config: com.webtoapp.data.model.WebViewConfig) {
+        statusBarColorMode = config.statusBarColorMode
+        statusBarCustomColor = config.statusBarColor
+        statusBarDarkIcons = config.statusBarDarkIcons
+        showStatusBarInFullscreen = config.showStatusBarInFullscreen
+        statusBarBackgroundType = config.statusBarBackgroundType
+        statusBarColorModeDark = config.statusBarColorModeDark
+        statusBarCustomColorDark = config.statusBarColorDark
+        statusBarDarkIconsDark = config.statusBarDarkIconsDark
+        statusBarBackgroundTypeDark = config.statusBarBackgroundTypeDark
+        showNavigationBarInFullscreen = config.showNavigationBarInFullscreen
+        hideStatusBarInVideoFullscreen = config.hideStatusBarInVideoFullscreen
+        keyboardAdjustMode = config.keyboardAdjustMode
+        displayCutoutMode = config.displayCutoutMode
+    }
+
+    internal fun refreshWindowConfig() {
+        applyImmersiveFullscreen(immersiveFullscreenEnabled)
+    }
+
+    private var cameraPhotoUri: android.net.Uri? = null
+    private val directoryPickerHost = com.webtoapp.core.webview.DirectoryPickerHost(this)
+
+    private val fileChooserActivityLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val photoUri = cameraPhotoUri
+            ?: com.webtoapp.core.webview.FileChooserLifetime.cameraUri()
+        val callback = filePathCallback
+            ?: com.webtoapp.core.webview.FileChooserLifetime.callback()
+        try {
+            if (callback == null) return@registerForActivityResult
+
+            if (result.resultCode == android.app.Activity.RESULT_OK) {
+                val resultUris = mutableListOf<android.net.Uri>()
+                val data = result.data
+                if (data == null || (data.data == null && data.clipData == null)) {
+                    photoUri?.let { resultUris.add(it) }
+                } else {
+                    data.data?.let { resultUris.add(it) }
+                    data.clipData?.let { clipData ->
+                        for (i in 0 until clipData.itemCount) {
+                            clipData.getItemAt(i).uri?.let { resultUris.add(it) }
+                        }
+                    }
+                }
+                callback.onReceiveValue(resultUris.toTypedArray())
+            } else {
+                callback.onReceiveValue(null)
+            }
+        } catch (e: Exception) {
+            AppLogger.e("WebViewActivity", "File chooser result failed", e)
+            try {
+                callback?.onReceiveValue(null)
+            } catch (deliverError: Exception) {
+                AppLogger.w("WebViewActivity", "file chooser callback failed: ${deliverError.message}")
+            }
+        } finally {
+            com.webtoapp.core.webview.CameraCaptureIntents.revokeOutput(this, photoUri)
+            filePathCallback = null
+            cameraPhotoUri = null
+            com.webtoapp.core.webview.FileChooserLifetime.markClosed()
+        }
+    }
+
+    private var pendingFileChooserParams: android.webkit.WebChromeClient.FileChooserParams? = null
+    private val cameraForChooserPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        launchFileChooserIntent(pendingFileChooserParams)
+        pendingFileChooserParams = null
+    }
+
+    private fun handleFileChooser(
+        callback: android.webkit.ValueCallback<Array<android.net.Uri>>?,
+        params: android.webkit.WebChromeClient.FileChooserParams?
+    ): Boolean {
+        filePathCallback?.onReceiveValue(null)
+        filePathCallback = callback
+        com.webtoapp.core.webview.FileChooserLifetime.holdCallback(callback)
+        (webView ?: browserSurface?.webView)?.let {
+            com.webtoapp.core.webview.FileChooserLifetime.parkWebView(it)
+        }
+        if (callback == null) return false
+        com.webtoapp.core.webview.FileChooserLifetime.markOpen()
+
+        val needsCamera = isCameraRequiredForChooser(params)
+        val hasCam = androidx.core.content.ContextCompat.checkSelfPermission(
+            this, android.Manifest.permission.CAMERA
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+        if (needsCamera && !hasCam) {
+            pendingFileChooserParams = params
+            try {
+                cameraForChooserPermLauncher.launch(android.Manifest.permission.CAMERA)
+            } catch (e: Exception) {
+                AppLogger.e("WebViewActivity", "Camera permission request failed", e)
+                pendingFileChooserParams = null
+                launchFileChooserIntent(params)
+            }
+        } else {
+            launchFileChooserIntent(params)
+        }
+        return true
+    }
+
+    private fun isCameraRequiredForChooser(params: android.webkit.WebChromeClient.FileChooserParams?): Boolean {
+        if (params == null) return false
+        if (params.isCaptureEnabled) return true
+
+        val acceptTypes = params.acceptTypes
+        if (acceptTypes == null || acceptTypes.isEmpty() || (acceptTypes.size == 1 && acceptTypes[0].isNullOrBlank())) {
+            return true
+        }
+
+        for (type in acceptTypes) {
+            if (type.isNullOrBlank()) continue
+            val lower = type.lowercase()
+            if (lower.startsWith("image/") || lower.startsWith("video/")) return true
+            if (lower in setOf(".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif",
+                    ".bmp", ".svg", ".mp4", ".mov", ".avi", ".mkv", ".webm", ".3gp")) return true
+        }
+
+        return false
+    }
+
+    private fun extensionToMimeTypeForChooser(ext: String): String {
+        return when (ext) {
+            ".json" -> "application/json"
+            ".xml" -> "application/xml"
+            ".csv" -> "text/csv"
+            ".txt" -> "text/plain"
+            ".pdf" -> "application/pdf"
+            ".doc" -> "application/msword"
+            ".docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            ".xls" -> "application/vnd.ms-excel"
+            ".xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            ".ppt" -> "application/vnd.ms-powerpoint"
+            ".pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            ".html", ".htm" -> "text/html"
+            ".css" -> "text/css"
+            ".js" -> "application/javascript"
+            ".py" -> "text/x-python"
+            ".yaml", ".yml" -> "application/x-yaml"
+            ".md" -> "text/markdown"
+            ".jpg", ".jpeg" -> "image/jpeg"
+            ".png" -> "image/png"
+            ".gif" -> "image/gif"
+            ".webp" -> "image/webp"
+            ".svg" -> "image/svg+xml"
+            ".bmp" -> "image/bmp"
+            ".mp3" -> "audio/mpeg"
+            ".wav" -> "audio/wav"
+            ".mp4" -> "video/mp4"
+            ".webm" -> "video/webm"
+            ".zip" -> "application/zip"
+            ".gz", ".gzip" -> "application/gzip"
+            ".rar" -> "application/vnd.rar"
+            ".7z" -> "application/x-7z-compressed"
+            ".apk" -> "application/vnd.android.package-archive"
+            ".sql" -> "application/sql"
+            else -> {
+                val extWithoutDot = ext.removePrefix(".")
+                android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(extWithoutDot)
+                    ?: "application/octet-stream"
+            }
+        }
+    }
+
+    private fun launchFileChooserIntent(params: android.webkit.WebChromeClient.FileChooserParams?) {
+        try {
+            val needsCamera = isCameraRequiredForChooser(params)
+            val hasCam = needsCamera && androidx.core.content.ContextCompat.checkSelfPermission(
+                this, android.Manifest.permission.CAMERA
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+            if (params?.isCaptureEnabled == true && hasCam) {
+                val acceptTypes = params.acceptTypes ?: arrayOf("image/*")
+                val isVideo = acceptTypes.any {
+                    it?.lowercase()?.startsWith("video/") == true
+                }
+                val captureAction = if (isVideo) {
+                    android.provider.MediaStore.ACTION_VIDEO_CAPTURE
+                } else {
+                    android.provider.MediaStore.ACTION_IMAGE_CAPTURE
+                }
+                val captureIntent = android.content.Intent(captureAction)
+                if (captureAction == android.provider.MediaStore.ACTION_IMAGE_CAPTURE) {
+                    try {
+                        val ts = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+                        val dir = java.io.File(cacheDir, "camera_photos").apply { mkdirs() }
+                        val photoFile = java.io.File.createTempFile("IMG_${ts}_", ".jpg", dir)
+                        val output = androidx.core.content.FileProvider.getUriForFile(
+                            this, "${packageName}.fileprovider", photoFile
+                        )
+                        cameraPhotoUri = output
+                        com.webtoapp.core.webview.FileChooserLifetime.holdCamera(output)
+                        com.webtoapp.core.webview.CameraCaptureIntents.attachOutput(this, captureIntent, output)
+                    } catch (e: Exception) {
+                        AppLogger.e("WebViewActivity", "Camera capture file creation failed", e)
+                        cameraPhotoUri = null
+                    }
+                }
+                if (captureIntent.resolveActivity(packageManager) != null) {
+                    try {
+                        fileChooserActivityLauncher.launch(captureIntent)
+                        AppLogger.d("WebViewActivity", "Direct camera capture launched: action=$captureAction")
+                        return
+                    } catch (e: Exception) {
+                        AppLogger.e("WebViewActivity", "Direct camera capture failed", e)
+                    }
+                }
+            }
+
+            val extraIntents = mutableListOf<android.content.Intent>()
+            if (hasCam) {
+                try {
+                    com.webtoapp.core.webview.CameraCaptureIntents.revokeOutput(this, cameraPhotoUri)
+                    val ts = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+                    val dir = java.io.File(cacheDir, "camera_photos").apply { mkdirs() }
+                    val photoFile = java.io.File.createTempFile("IMG_${ts}_", ".jpg", dir)
+                    val output = androidx.core.content.FileProvider.getUriForFile(
+                        this, "${packageName}.fileprovider", photoFile
+                    )
+                    cameraPhotoUri = output
+                    com.webtoapp.core.webview.FileChooserLifetime.holdCamera(output)
+                    val camIntent = android.content.Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                        com.webtoapp.core.webview.CameraCaptureIntents.attachOutput(this@WebViewActivity, this, output)
+                    }
+                    if (camIntent.resolveActivity(packageManager) != null) extraIntents.add(camIntent)
+                    val vidIntent = android.content.Intent(android.provider.MediaStore.ACTION_VIDEO_CAPTURE)
+                    if (vidIntent.resolveActivity(packageManager) != null) extraIntents.add(vidIntent)
+                } catch (e: Exception) {
+                    AppLogger.e("WebViewActivity", "Camera intent failed", e)
+                }
+            }
+
+            val rawAcceptTypes = params?.acceptTypes ?: arrayOf("*/*")
+            val resolvedMimeTypes = rawAcceptTypes
+                .filter { !it.isNullOrBlank() }
+                .map { type ->
+                    if (type.startsWith(".")) extensionToMimeTypeForChooser(type.lowercase()) else type
+                }
+                .distinct()
+
+            val mimeType = when {
+                resolvedMimeTypes.isEmpty() -> "*/*"
+                resolvedMimeTypes.size == 1 -> resolvedMimeTypes[0]
+                else -> "*/*"
+            }
+
+            val contentIntent = android.content.Intent(android.content.Intent.ACTION_GET_CONTENT).apply {
+                addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                type = mimeType
+                if (params?.mode == android.webkit.WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
+                    putExtra(android.content.Intent.EXTRA_ALLOW_MULTIPLE, true)
+                }
+                if (resolvedMimeTypes.size > 1) {
+                    putExtra(android.content.Intent.EXTRA_MIME_TYPES, resolvedMimeTypes.toTypedArray())
+                    type = "*/*"
+                }
+            }
+            val chooser = android.content.Intent.createChooser(contentIntent, null).apply {
+                if (extraIntents.isNotEmpty()) putExtra(android.content.Intent.EXTRA_INITIAL_INTENTS, extraIntents.toTypedArray())
+            }
+            fileChooserActivityLauncher.launch(chooser)
+        } catch (e: Exception) {
+            AppLogger.e("WebViewActivity", "File chooser launch failed", e)
+            filePathCallback?.onReceiveValue(null)
+            filePathCallback = null
+            com.webtoapp.core.webview.FileChooserLifetime.markClosed()
+        }
+    }
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { permissions ->
+        com.webtoapp.core.webview.FileChooserLifetime.endPermissionDialog()
+        val allGranted = permissions.isNotEmpty() && permissions.values.all { it }
+        if (capturePermission.onRuntimeResult(allGranted)) {
+            window.decorView.post { reloadBrowser() }
+        }
+    }
+
+    fun onCapturePermissionCanceled(request: PermissionRequest) {
+        capturePermission.onCanceled(request)
+    }
+
+    private val enginePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { permissions ->
+        com.webtoapp.core.webview.FileChooserLifetime.endPermissionDialog()
+        val callback = pendingEnginePermissionCallback
+        pendingEnginePermissionCallback = null
+        callback?.invoke(permissions.values.all { it })
+    }
+
+    fun handleAndroidPermissionsRequest(permissions: Array<String>, onResult: (Boolean) -> Unit) {
+        val notGranted = permissions.distinct().filter {
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                this, it
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+        if (notGranted.isEmpty()) {
+            onResult(true)
+            return
+        }
+        val previous = pendingEnginePermissionCallback
+        if (previous != null) {
+            pendingEnginePermissionCallback = { granted ->
+                previous(granted)
+                onResult(granted)
+            }
+            return
+        }
+        pendingEnginePermissionCallback = onResult
+        val launched = com.webtoapp.core.webview.FileChooserLifetime.runPermissionDialog {
+            enginePermissionLauncher.launch(notGranted.toTypedArray())
+        }
+        if (!launched) {
+            AppLogger.e("WebViewActivity", "Engine permission request failed")
+            pendingEnginePermissionCallback = null
+            onResult(false)
+        }
+    }
+
+    private val locationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { permissions ->
+        val granted = permissions.values.any { it }
+        if (pendingLocationAccessCallbacks.isNotEmpty()) {
+            if (granted && isSystemLocationEnabled()) settleLocationAccess(true)
+            else if (granted) showLocationSettingsDialog()
+            else settleLocationAccess(false)
+            return@registerForActivityResult
+        }
+        if (granted && pendingGeolocationOrigin != null) {
+            GeolocationPermissionsSingleton.addAllowedOrigin(pendingGeolocationOrigin!!)
+            if (isSystemLocationEnabled()) {
+                pendingGeolocationCallback?.invoke(pendingGeolocationOrigin, true, false)
+                pendingGeolocationOrigin = null
+                pendingGeolocationCallback = null
+            } else {
+                showLocationSettingsDialog()
+            }
+        } else {
+            pendingGeolocationCallback?.invoke(pendingGeolocationOrigin, granted, false)
+            pendingGeolocationOrigin = null
+            pendingGeolocationCallback = null
+        }
+    }
+
+    private val locationSettingsLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        if (pendingLocationAccessCallbacks.isNotEmpty()) {
+            settleLocationAccess(isSystemLocationEnabled())
+            return@registerForActivityResult
+        }
+        val origin = pendingGeolocationOrigin
+        val cb = pendingGeolocationCallback
+        if (origin != null && cb != null && isSystemLocationEnabled()) {
+            cb.invoke(origin, true, false)
+        } else {
+            cb?.invoke(origin, false, false)
+        }
+        pendingGeolocationOrigin = null
+        pendingGeolocationCallback = null
+    }
+
+    private fun isSystemLocationEnabled(): Boolean {
+        val lm = getSystemService(Context.LOCATION_SERVICE) as? android.location.LocationManager
+            ?: return false
+        return lm.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER) ||
+            lm.isProviderEnabled(android.location.LocationManager.NETWORK_PROVIDER)
+    }
+
+    private fun showLocationSettingsDialog() {
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(Strings.geolocationLocationOffTitle)
+            .setMessage(Strings.geolocationLocationOffMessage)
+            .setPositiveButton(Strings.geolocationLocationOffOpenSettings) { _, _ ->
+                try {
+                    locationSettingsLauncher.launch(
+                        android.content.Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+                    )
+                } catch (e: Exception) {
+                    AppLogger.w("WebViewActivity", "location settings intent failed: ${e.message}")
+                    settleLocationAccess(false)
+                    pendingGeolocationCallback?.invoke(pendingGeolocationOrigin, false, false)
+                    pendingGeolocationOrigin = null
+                    pendingGeolocationCallback = null
+                }
+            }
+            .setNegativeButton(Strings.geolocationLocationOffCancel) { _, _ ->
+                settleLocationAccess(false)
+                pendingGeolocationCallback?.invoke(pendingGeolocationOrigin, false, false)
+                pendingGeolocationOrigin = null
+                pendingGeolocationCallback = null
+            }
+            .setCancelable(false)
+            .show()
+    }
+
+    fun requestGeolocationAccess(onResult: (Boolean) -> Unit) {
+        val perms = if (geolocationAccuracy.equals("FINE", ignoreCase = true)) {
+            arrayOf(
+                android.Manifest.permission.ACCESS_FINE_LOCATION,
+                android.Manifest.permission.ACCESS_COARSE_LOCATION
+            )
+        } else {
+            arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+        val notGranted = perms.filter {
+            androidx.core.content.ContextCompat.checkSelfPermission(this, it) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+        if (notGranted.isEmpty()) {
+            if (isSystemLocationEnabled()) onResult(true)
+            else {
+                pendingLocationAccessCallbacks.add(onResult)
+                showLocationSettingsDialog()
+            }
+            return
+        }
+        pendingLocationAccessCallbacks.add(onResult)
+        locationPermissionLauncher.launch(notGranted.toTypedArray())
+    }
+
+    private fun settleLocationAccess(granted: Boolean) {
+        val callbacks = pendingLocationAccessCallbacks.toList()
+        pendingLocationAccessCallbacks.clear()
+        callbacks.forEach { it(granted) }
+    }
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            AppLogger.d("WebViewActivity", "Notification permission granted")
+        } else {
+            AppLogger.d("WebViewActivity", "Notification permission denied")
+        }
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            val hasPermission = androidx.core.content.ContextCompat.checkSelfPermission(
+                this,
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+            if (!hasPermission) {
+                notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    fun handlePermissionRequest(request: PermissionRequest) {
+        val resources = request.resources
+        val androidPermissions = mutableListOf<String>()
+
+        resources.forEach { resource ->
+            when (resource) {
+                PermissionRequest.RESOURCE_VIDEO_CAPTURE -> {
+                    androidPermissions.add(android.Manifest.permission.CAMERA)
+                }
+                PermissionRequest.RESOURCE_AUDIO_CAPTURE -> {
+
+                    androidPermissions.add(android.Manifest.permission.RECORD_AUDIO)
+                }
+                PermissionRequest.RESOURCE_MIDI_SYSEX -> {
+
+                }
+                PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID -> {
+
+                }
+            }
+        }
+
+        val uniquePermissions = androidPermissions.distinct()
+
+        if (uniquePermissions.isEmpty()) {
+
+            com.webtoapp.core.webview.WebPermissionRequests.settle(request, true)
+            return
+        }
+
+        val notGranted = uniquePermissions.filter {
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                this, it
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+
+        if (notGranted.isEmpty()) {
+
+            com.webtoapp.core.webview.WebPermissionRequests.settle(request, true)
+        } else {
+
+            capturePermission.remember(request)
+            val launched = com.webtoapp.core.webview.FileChooserLifetime.runPermissionDialog {
+                permissionLauncher.launch(notGranted.toTypedArray())
+            }
+            if (!launched) {
+                capturePermission.clear()
+                com.webtoapp.core.webview.WebPermissionRequests.settle(request, false)
+            }
+        }
+    }
+
+    fun handleGeolocationPermission(origin: String?, callback: GeolocationPermissions.Callback?) {
+        when (geolocationPolicy.uppercase()) {
+            "DENY_ALL" -> {
+                callback?.invoke(origin, false, false)
+                return
+            }
+            "REMEMBER_PER_HOST" -> {
+                val isAllowed = GeolocationPermissionsSingleton.getAllowedOrigins()
+                    .any { origin != null && it == origin }
+                if (isAllowed) {
+                    callback?.invoke(origin, true, false)
+                    return
+                }
+            }
+        }
+
+        pendingGeolocationOrigin = origin
+        pendingGeolocationCallback = callback
+        val perms = if (geolocationAccuracy.equals("FINE", ignoreCase = true)) {
+            arrayOf(
+                android.Manifest.permission.ACCESS_FINE_LOCATION,
+                android.Manifest.permission.ACCESS_COARSE_LOCATION
+            )
+        } else {
+            arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+        locationPermissionLauncher.launch(perms)
+    }
+
+    private var usageTracker: AppUsageTracker? = null
+    private var trackedAppId: Long = -1
+
+    private var webViewStateBundle: Bundle? = null
+    private val resumeStore by lazy {
+        com.webtoapp.core.webview.WebViewResumeStore(this, PreviewTrust.inProcess(this).processSuffix)
+    }
+    private var browserStateOwner: String? = null
+
+    internal var pageResume: com.webtoapp.core.webview.WebPageResume? = null
+        private set
+
+    internal fun attachPageResume(app: WebApp?, surface: BrowserSurface) {
+        val key = sessionKey ?: return
+        if (app?.appType != AppType.WEB || !app.webViewConfig.resumeLastPageOnLaunch ||
+            app.webViewConfig.clearBrowsingDataOnLaunch
+        ) {
+            pageResume?.detach()
+            pageResume = null
+            resumeStore.clearReadingPage(key)
+            return
+        }
+        val resume = pageResume ?: com.webtoapp.core.webview.WebPageResume(
+            resumeStore, key, app.url, app.webViewConfig.javaScriptEnabled
+        ).also { pageResume = it }
+        resume.attach(surface)
+    }
+
+    internal fun resolveBrowserStartUrl(url: String): String {
+        val resume = pageResume
+        if (resume == null) return consumeResumeUrl() ?: url
+        if (resumeConsumed) return url
+        markResumeConsumed()
+        return resume.startUrl(url, allowResume = normalizeWebUrlForSecurity(sessionBaseUrl()) == url)
+    }
+
+    private val mouseInputCompat = com.webtoapp.core.webview.MouseInputCompat()
+    private var sessionKey: String? = null
+    private var launchDirectUrl: String? = null
+    private var launchPreviewApp: WebApp? = null
+
+    private fun loadInBrowser(url: String) {
+        val surface = browserSurface
+        if (surface != null) {
+            surface.loadUrl(url)
+        } else {
+            webView?.loadUrl(url)
+        }
+    }
+
+    private fun reloadBrowser() {
+        val surface = browserSurface
+        if (surface != null) {
+            surface.reload()
+        } else {
+            webView?.reload()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+
+        try {
+            configureEdgeToEdge()
+        } catch (e: Exception) {
+            AppLogger.w("WebViewActivity", "enableEdgeToEdge failed", e)
+        }
+
+        super.onCreate(savedInstanceState)
+        if (detachExternalLaunchIfStacked(intent)) return
+        resolveLaunch(intent) { preview, saved ->
+            showPreview(savedInstanceState, preview, saved)
+        }
+    }
+
+    private var launchJob: kotlinx.coroutines.Job? = null
+    private var previewStarted = false
+
+    private fun resolveLaunch(source: Intent, ready: (WebApp?, WebApp?) -> Unit) {
+        launchJob?.cancel()
+        launchJob = lifecycleScope.launch {
+            val preview = source.getStringExtra(EXTRA_PREVIEW_APP_JSON)?.let { json ->
+                runCatching {
+                    com.webtoapp.data.converter.Converters.gson.fromJson(json, WebApp::class.java)
+                }.onFailure { AppLogger.w("WebViewActivity", "Invalid preview project", it) }.getOrNull()
+            }
+            val id = source.getLongExtra(EXTRA_APP_ID, -1)
+            val saved = if (preview == null && id > 0 && source.getStringExtra(EXTRA_URL).isNullOrBlank()) {
+                WebToAppApplication.repository.getWebApp(id)
+            } else null
+            val policy = PreviewTrust.forApp(this@WebViewActivity, preview ?: saved)
+            val target = policy.activity(this@WebViewActivity is WebViewDocumentActivity)
+            if (policy != PreviewTrust.HOST && !PreviewTrust.supportsSeparateData(this@WebViewActivity)) {
+                Toast.makeText(this@WebViewActivity, com.webtoapp.core.i18n.StringsE.previewNeedsUpdatedWebView, Toast.LENGTH_LONG).show()
+                finish()
+            } else if (this@WebViewActivity.javaClass != target) {
+                startActivity(Intent(source).setClass(this@WebViewActivity, target))
+                finish()
+            } else {
+                val app = preview ?: saved
+                val projects = when (app?.appType) {
+                    AppType.FRONTEND, AppType.HTML -> listOfNotNull(app.htmlConfig?.projectId)
+                    AppType.MULTI_WEB -> app.multiWebConfig?.sites.orEmpty()
+                        .filter { it.isWebProject() }.mapNotNull { it.sourceProjectId }.distinct()
+                    else -> emptyList()
+                }
+                try {
+                    for (project in projects) {
+                        if (project.isNotBlank()) SampleColors.refresh(this@WebViewActivity, File(filesDir, "html_projects/$project"))
+                    }
+                } catch (error: java.io.IOException) {
+                    AppLogger.e("WebViewActivity", "Unable to prepare project for preview", error)
+                    Toast.makeText(this@WebViewActivity, Strings.loadFailed, Toast.LENGTH_LONG).show()
+                    finish()
+                    return@launch
+                }
+                ready(preview, saved)
+            }
+        }
+    }
+
+    private fun showPreview(savedInstanceState: Bundle?, previewApp: WebApp?, savedApp: WebApp?) {
+        previewStarted = true
+        var refreshConfig by mutableStateOf((previewApp ?: savedApp)?.webViewConfig)
+        if (savedApp != null) {
+            lifecycleScope.launch {
+                WebToAppApplication.repository.getWebAppById(savedApp.id).collect { current ->
+                    if (current != null) refreshConfig = current.webViewConfig
+                    if (!isFinishing && (current == null ||
+                            current.createdAt != savedApp.createdAt ||
+                            current.webViewConfig.webViewLoginsEnabled != savedApp.webViewConfig.webViewLoginsEnabled ||
+                            current.webViewConfig.geckoLoginsEnabled != savedApp.webViewConfig.geckoLoginsEnabled ||
+                            PreviewTrust.forApp(this@WebViewActivity, current).activity(this@WebViewActivity is WebViewDocumentActivity) != this@WebViewActivity.javaClass)) {
+                        finish()
+                    }
+                }
+            }
+        }
+        com.webtoapp.core.webview.DirectoryPickerRegistry.install(directoryPickerHost)
+        HostPreviewMotion.install(this)
+
+        if ((previewApp ?: savedApp)?.webViewConfig?.browserLaunch?.external != true) {
+            requestNotificationPermissionIfNeeded()
+        }
+
+        val launchPreview = previewApp?.forBrowserLaunch()
+        val launchSaved = savedApp?.forBrowserLaunch()
+        val testUrl = intent.getStringExtra(EXTRA_TEST_URL)
+        val launchConfig = (launchPreview ?: launchSaved)?.webViewConfig
+        launchConfig?.let(::updateWindowConfig)
+        immersiveFullscreenEnabled = launchConfig?.hideToolbar == true && testUrl.isNullOrBlank()
+        applyImmersiveFullscreen(immersiveFullscreenEnabled)
+
+        val appId = intent.getLongExtra(EXTRA_APP_ID, -1)
+
+        if (appId > 0) {
+            trackedAppId = appId
+            try {
+                usageTracker = org.koin.java.KoinJavaComponent.get(AppUsageTracker::class.java)
+                usageTracker?.trackLaunch(appId)
+            } catch (e: Exception) {
+                AppLogger.w("WebViewActivity", "Usage tracker init failed: ${e.message}")
+            }
+        }
+        val directUrl = intent.getStringExtra(EXTRA_URL)
+
+        val testModuleIds = intent.getStringArrayListExtra(EXTRA_TEST_MODULE_IDS)
+
+        browserStateOwner = when {
+            previewApp != null -> "editor:${intent.getStringExtra(EXTRA_PREVIEW_APP_JSON)?.sha256()}"
+            savedApp != null -> "app:${savedApp.id}:${savedApp.url}"
+            directUrl != null -> "url:$directUrl"
+            testUrl != null -> "test:$testUrl:$testModuleIds"
+            else -> null
+        }
+        webViewStateBundle = browserStateForTarget(savedInstanceState, browserStateOwner)
+        launchDirectUrl = directUrl
+        launchPreviewApp = previewApp
+        if (this is WebViewDocumentActivity) {
+            val label = previewApp?.name?.takeIf { it.isNotBlank() }
+                ?: directUrl?.let { runCatching { Uri.parse(it).host }.getOrNull()?.takeIf { it.isNotBlank() } }
+                ?: if (appId > 0) "WebApp #$appId" else null
+            if (label != null) applySeparateTaskDescription(label, previewApp?.iconPath)
+        }
+        sessionKey = resumeStore.sessionKey(
+            appId = appId,
+            directUrl = directUrl,
+            previewBaseUrl = previewApp?.url,
+            isTest = !testUrl.isNullOrBlank()
+        )
+
+        enableBackStatePreservation = previewApp?.webViewConfig?.enableBackStatePreservation ?: false
+        backgroundMedia.enabled = previewApp?.webViewConfig?.backgroundMediaPlayback == true
+        activeFollowSystemDarkMode = previewApp?.webViewConfig?.followSystemDarkMode
+        com.webtoapp.core.engine.GeckoViewEngine.applyEnterpriseRootsEnabled(
+            previewApp?.apkExportConfig?.networkTrustConfig?.trustUserCa == true
+        )
+
+        setContent {
+            HostAppearanceTheme { isDarkTheme ->
+
+                currentIsDarkTheme = isDarkTheme
+
+                WebViewScreen(
+                appId = appId,
+                directUrl = directUrl,
+                previewApp = launchPreview,
+                savedApp = launchSaved,
+                swipeRefreshEnabled = refreshConfig?.swipeRefreshEnabled != false,
+                swipeRefreshZone = refreshConfig?.swipeRefreshZone ?: SwipeRefreshZone.TOP_EDGE,
+                testUrl = testUrl,
+                testModuleIds = testModuleIds,
+                onStatusBarConfigChanged = ::updateWindowConfig,
+                onStatusBarAppearanceChanged = { appearance ->
+                    if (statusBarAppearance != appearance) {
+                        statusBarAppearance = appearance
+                        refreshStatusBarAppearance()
+                    }
+                },
+                onSavedAppLoaded = { app ->
+                    resolvedSavedApp = app
+                    if (app.name.isNotBlank()) applySeparateTaskDescription(app.name, app.iconPath)
+                    if (previewApp == null) {
+                        enableBackStatePreservation = app.webViewConfig.enableBackStatePreservation
+                        backgroundMedia.enabled = app.webViewConfig.backgroundMediaPlayback
+                        activeFollowSystemDarkMode = app.webViewConfig.followSystemDarkMode
+                        com.webtoapp.core.engine.GeckoViewEngine.applyEnterpriseRootsEnabled(
+                            app.apkExportConfig?.networkTrustConfig?.trustUserCa == true
+                        )
+                    }
+                },
+                onWebViewCreated = { wv, loadedApp ->
+                    webView = wv
+
+                    wv.onResume()
+                    wv.resumeTimers()
+
+                    val effectiveDownloadConfig = previewApp?.webViewConfig ?: loadedApp?.webViewConfig
+                    if (effectiveDownloadConfig?.downloadEnabled != false) {
+                        val downloadBridge = com.webtoapp.core.webview.DownloadBridge(
+                            this@WebViewActivity,
+                            lifecycleScope,
+                            effectiveDownloadConfig?.downloadLocationMode ?: com.webtoapp.data.model.DownloadLocationMode.SYSTEM_DOWNLOAD,
+                            effectiveDownloadConfig?.customDownloadDirUri ?: "",
+                            effectiveDownloadConfig?.mediaAlbumName ?: "",
+                            openDownloadedApks = effectiveDownloadConfig?.openDownloadedApks == true,
+                            currentPageUrl = { wv.url }
+                        )
+                        wv.addJavascriptInterface(downloadBridge, com.webtoapp.core.webview.DownloadBridge.JS_INTERFACE_NAME)
+                    }
+
+                    val previewWvConfig = previewApp?.webViewConfig
+                    if (previewWvConfig?.enablePrintBridge != false) {
+                        val printBridge = com.webtoapp.core.webview.PrintBridge(
+                            context = this@WebViewActivity,
+                            scope = lifecycleScope,
+                            webViewProvider = { wv }
+                        )
+                        wv.addJavascriptInterface(printBridge, com.webtoapp.core.webview.PrintBridge.JS_INTERFACE_NAME)
+                    }
+
+                    val effectiveMediaConfig = previewApp?.webViewConfig ?: loadedApp?.webViewConfig
+                    if (effectiveMediaConfig?.enableMediaSession == true ||
+                        effectiveMediaConfig?.backgroundMediaPlayback == true
+                    ) {
+                        val mediaBridge = com.webtoapp.core.webview.MediaSessionBridge(
+                            this@WebViewActivity,
+                            wv
+                        )
+                        mediaBridge.install()
+                        mediaSessionBridge = mediaBridge
+                        backgroundMedia.bind(mediaBridge)
+                    }
+
+                    if (previewApp?.translateEnabled == true || loadedApp?.translateEnabled == true) {
+                        val translateBridge = com.webtoapp.core.webview.TranslateBridge(wv, lifecycleScope)
+                        wv.addJavascriptInterface(
+                            translateBridge,
+                            com.webtoapp.core.webview.TranslateBridge.JS_INTERFACE_NAME
+                        )
+                    }
+                },
+                onFileChooser = { callback, params ->
+                    handleFileChooser(callback, params)
+                },
+                onShowCustomView = { view, callback ->
+                    customView = view
+                    customViewCallback = callback
+                    showCustomView(view)
+                },
+                onHideCustomView = {
+                    hideCustomView()
+                },
+                onFullscreenModeChanged = { enabled ->
+                    immersiveFullscreenEnabled = enabled
+                    if (customView == null) {
+                        applyImmersiveFullscreen(enabled)
+                    }
+                }
+                )
+            }
+        }
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    customView != null -> hideCustomView()
+                    else -> {
+
+                        val wv = webView
+                        val backBehavior = (previewApp ?: resolvedSavedApp)?.webViewConfig?.backButtonBehavior
+                        if (backBehavior == com.webtoapp.data.model.WebViewConfig.BACK_EXIT) {
+                            finish()
+                            return
+                        }
+                        val confirmExit = backBehavior != com.webtoapp.data.model.WebViewConfig.BACK_GO_BACK_EXIT
+                        if (backBehavior == com.webtoapp.data.model.WebViewConfig.BACK_JS) {
+                            com.webtoapp.core.webview.PageKeyEvents.dispatchBack(wv, browserSurface) { prevented ->
+                                if (prevented) return@dispatchBack
+                                if (wv != null) {
+                                    ShellWebViewNavigation.goBackOrFinish(
+                                        this@WebViewActivity,
+                                        wv,
+                                        useJsHistoryBack = enableBackStatePreservation,
+                                        confirmExit = confirmExit,
+                                    )
+                                } else {
+                                    ShellWebViewNavigation.goBackOrFinish(
+                                        this@WebViewActivity,
+                                        browserSurface,
+                                        confirmExit = confirmExit,
+                                    )
+                                }
+                            }
+                            return
+                        }
+                        if (wv != null) {
+                            wv.evaluateJavascript("""
+                                (function() {
+                                    var evt = new KeyboardEvent('keydown', {
+                                        key: 'Escape', code: 'Escape',
+                                        keyCode: 27, which: 27,
+                                        bubbles: true, cancelable: true
+                                    });
+                                    return !document.dispatchEvent(evt);
+                                })();
+                            """.trimIndent()) { result ->
+                                if (result == "true") {
+
+                                    return@evaluateJavascript
+                                }
+
+                                ShellWebViewNavigation.goBackOrFinish(
+                                    this@WebViewActivity,
+                                    wv,
+                                    useJsHistoryBack = enableBackStatePreservation,
+                                    confirmExit = confirmExit,
+                                )
+                            }
+                        } else {
+                            ShellWebViewNavigation.goBackOrFinish(
+                                this@WebViewActivity,
+                                browserSurface,
+                                confirmExit = confirmExit,
+                            )
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    private fun showCustomView(view: View) {
+        originalOrientationBeforeFullscreen = WindowHelper.showCustomView(this, view)
+        WindowHelper.applyFullscreenVideoOrientation(this, webView, fullscreenVideoOrientation)
+        applyImmersiveFullscreen(true)
+    }
+
+    private fun hideCustomView() {
+        customView?.let { view ->
+            WindowHelper.hideCustomView(this, view, customViewCallback, originalOrientationBeforeFullscreen)
+            customView = null
+            customViewCallback = null
+            originalOrientationBeforeFullscreen = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            applyImmersiveFullscreen(immersiveFullscreenEnabled)
+        }
+    }
+
+    private fun shouldForwardKeyToWebView(event: KeyEvent): Boolean {
+        if (event.isSystem) {
+            return false
+        }
+        return when (event.keyCode) {
+            KeyEvent.KEYCODE_HOME,
+            KeyEvent.KEYCODE_APP_SWITCH,
+            KeyEvent.KEYCODE_VOLUME_UP,
+            KeyEvent.KEYCODE_VOLUME_DOWN,
+            KeyEvent.KEYCODE_VOLUME_MUTE,
+            KeyEvent.KEYCODE_POWER -> false
+            else -> true
+        }
+    }
+
+    private fun isFocusInsideWebView(): Boolean {
+        var view = currentFocus ?: return true
+        while (view is View) {
+            if (view is WebView) return true
+            view = view.parent as? View ?: return false
+        }
+        return false
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val volumeConfig = (launchPreviewApp ?: resolvedSavedApp)?.webViewConfig
+        if (com.webtoapp.core.webview.PageKeyEvents.handleVolume(
+                event,
+                forward = volumeConfig?.forwardVolumeKeys == true,
+                consume = volumeConfig?.consumeVolumeKeys == true,
+                webView = webView,
+                surface = browserSurface
+            )
+        ) {
+            return true
+        }
+        val isEnter = event.keyCode == KeyEvent.KEYCODE_ENTER ||
+            event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+        if (shouldForwardKeyToWebView(event) && isFocusInsideWebView() && webView?.dispatchKeyEvent(event) == true) {
+            if (isEnter) {
+                AppLogger.d(
+                    "WebViewActivity",
+                    "Enter key delivered to page: meta=0x${Integer.toHexString(event.metaState)}"
+                )
+            }
+            return true
+        }
+        if (isEnter) {
+            AppLogger.d(
+                "WebViewActivity",
+                "Enter key fell back to default dispatch (IME/focus path): meta=0x${Integer.toHexString(event.metaState)}"
+            )
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        mouseInputCompat.noteTouchEvent(ev.source, ev.getToolType(0), ev.actionMasked)
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
+        val translated = mouseInputCompat.translateButtonAction(
+            ev.source, ev.getToolType(0), ev.actionMasked, ev.actionButton
+        )
+        if (translated != null) {
+            AppLogger.d(
+                "WebViewActivity",
+                "Mouse primary button arrived via generic-motion path; re-dispatching as touch action=$translated"
+            )
+            val converted = com.webtoapp.core.webview.MouseInputCompat.copyWithAction(ev, translated)
+            return try {
+                dispatchTouchEvent(converted)
+            } finally {
+                converted.recycle()
+            }
+        }
+        return super.dispatchGenericMotionEvent(ev)
+    }
+
+    override fun onUserLeaveHint() {
+        backgroundMedia.onFocusLost(!isFinishing && !isChangingConfigurations)
+        super.onUserLeaveHint()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            backgroundMedia.onFocusGained()
+            applyImmersiveFullscreen(customView != null || immersiveFullscreenEnabled)
+        } else {
+            backgroundMedia.onFocusLost(!isFinishing && !isChangingConfigurations)
+        }
+    }
+
+    private var externalDetachScheduled = false
+
+    private fun detachExternalLaunchIfStacked(source: Intent): Boolean {
+        if (!shouldDetachExternalLaunch(this is WebViewDocumentActivity, isTaskRoot, source)) {
+            return false
+        }
+        if (externalDetachScheduled) return true
+        externalDetachScheduled = true
+        val appId = source.getLongExtra(EXTRA_APP_ID, -1L)
+        window.decorView.post {
+            if (isFinishing || appId <= 0L) {
+                finish()
+                return@post
+            }
+            startActivity(buildShortcutLaunchIntent(this, appId))
+            moveTaskToBack(true)
+            finish()
+        }
+        return true
+    }
+
+    private fun applySeparateTaskDescription(label: String, iconPath: String? = null) {
+        if (this !is WebViewDocumentActivity) return
+        setTaskDescriptionSafely(recentsTaskDescription(label, null))
+
+        val path = iconPath?.takeIf { it.isNotBlank() } ?: return
+        lifecycleScope.launch {
+            val icon = withContext(Dispatchers.IO) { decodeRecentsIcon(path) }
+            if (icon != null && !isFinishing && !isDestroyed) {
+                setTaskDescriptionSafely(recentsTaskDescription(label, icon))
+            }
+        }
+    }
+
+    private fun setTaskDescriptionSafely(description: ActivityManager.TaskDescription) {
+        try {
+            setTaskDescription(description)
+        } catch (e: Throwable) {
+            AppLogger.w("WebViewActivity", "setTaskDescription failed: ${e.message}")
+        }
+    }
+
+    private fun decodeRecentsIcon(iconPath: String): Bitmap? {
+        return try {
+            when {
+                iconPath.startsWith("/") ->
+                    com.webtoapp.util.BoundedBitmaps.decodeBoundedBitmapFile(
+                        iconPath,
+                        RECENTS_ICON_MAX_PX
+                    )
+                iconPath.startsWith("file://") -> {
+                    val file = File(Uri.parse(iconPath).path ?: return null)
+                    if (!file.exists()) null
+                    else com.webtoapp.util.BoundedBitmaps.decodeBoundedBitmapFile(
+                        file.absolutePath,
+                        RECENTS_ICON_MAX_PX
+                    )
+                }
+                else -> contentResolver.openInputStream(Uri.parse(iconPath))?.use { stream ->
+                    com.webtoapp.util.BoundedBitmaps.decodeBoundedBitmapStream(
+                        stream,
+                        RECENTS_ICON_MAX_PX
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            AppLogger.w("WebViewActivity", "recents icon decode failed: ${e.message}")
+            null
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        val previousKey = getIntent()?.let { sessionKeyForDocument(it) }
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (detachExternalLaunchIfStacked(intent)) return
+        HostPreviewMotion.install(this)
+        resolveLaunch(intent) { preview, saved ->
+            if (!previewStarted) {
+                showPreview(null, preview, saved)
+            } else if (this is WebViewDocumentActivity && previousKey != null &&
+                previousKey == sessionKeyForDocument(intent)) {
+                return@resolveLaunch
+            } else if (shouldRecreateForNewIntent(intent, trackedAppId)) {
+                recreate()
+            }
+        }
+    }
+
+    internal fun shouldRecreateForNewIntent(intent: Intent, trackedAppId: Long): Boolean {
+        val newAppId = intent.getLongExtra(EXTRA_APP_ID, -1)
+        if (newAppId > 0) {
+            return newAppId != trackedAppId
+        }
+        return intent.hasExtra(EXTRA_APP_ID) ||
+            intent.hasExtra(EXTRA_URL) ||
+            intent.hasExtra(EXTRA_TEST_URL) ||
+            intent.hasExtra(EXTRA_PREVIEW_APP_JSON)
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        try {
+            val wv = webView
+            val follow = activeFollowSystemDarkMode
+            if (wv != null && follow != null) {
+                com.webtoapp.core.webview.WebViewManager.refreshSystemDarkMode(wv, follow)
+            }
+        } catch (e: Exception) {
+            AppLogger.w("WebViewActivity", "onConfigurationChanged: refresh dark mode failed", e)
+        }
+
+        if (customView != null || immersiveFullscreenEnabled) {
+            applyImmersiveFullscreen(true, isDarkTheme = currentIsDarkTheme)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        backgroundMedia.onHostResume()
+        webView?.onResume()
+        webView?.resumeTimers()
+        browserSurface?.onResume()
+        nativeBridge?.onWebViewResume()
+        if (trackedAppId > 0) usageTracker?.trackResume(trackedAppId)
+    }
+
+    override fun onPause() {
+        if (!previewStarted) {
+            super.onPause()
+            return
+        }
+        if (trackedAppId > 0) usageTracker?.trackPause(trackedAppId)
+        pageResume?.save()
+        persistResumeUrl()
+        val keepMedia = backgroundMedia.onHostPause(!isFinishing && !isChangingConfigurations)
+        if (!keepMedia) {
+            webView?.onPause()
+            nativeBridge?.onWebViewPause()
+        }
+        android.webkit.CookieManager.getInstance().flush()
+        super.onPause()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val currentView = browserSurface?.webView ?: webView
+        val restoreGuard = com.webtoapp.core.webview.WebViewRestoreGuard
+        outState.putString(STATE_PREVIEW_OWNER, browserStateOwner)
+        outState.putBundle(
+            restoreGuard.ACTIVITY_STATE_KEY,
+            if (currentView != null) restoreGuard.captureState(currentView) else webViewStateBundle
+        )
+        persistResumeUrl()
+    }
+
+    private fun sessionBaseUrl(): String? = when {
+        sessionKey == null -> null
+        trackedAppId > 0 -> resolvedSavedApp?.url
+        !launchDirectUrl.isNullOrBlank() -> launchDirectUrl
+        launchPreviewApp != null -> launchPreviewApp?.url
+        else -> null
+    }
+
+    private fun persistResumeUrl() {
+        resumeStore.persist(
+            sessionKey,
+            sessionBaseUrl(),
+            browserSurface?.getCurrentUrl() ?: webView?.url
+        )
+    }
+
+    private var resumeConsumed = false
+
+    internal fun consumeWebViewState(): Bundle? {
+        val bundle = webViewStateBundle
+        webViewStateBundle = null
+        return bundle
+    }
+
+    internal fun stashWebViewState(view: WebView) {
+        webViewStateBundle = com.webtoapp.core.webview.WebViewRestoreGuard.captureState(view)
+    }
+
+    internal fun clearWebViewRefs(retired: WebView? = null) {
+        if (retired == null || webView === retired) {
+            webView = null
+            nativeBridge = null
+            mediaSessionBridge?.setPlaybackActiveListener(null)
+            mediaSessionBridge?.release()
+            mediaSessionBridge = null
+            backgroundMedia.bind(null as com.webtoapp.core.webview.MediaSessionBridge?)
+        }
+        if (retired == null || browserSurface?.webView === retired) {
+            pageResume?.detach()
+            browserSurface = null
+        }
+    }
+
+    internal fun releaseSurfaceRefs(surface: BrowserSurface?) {
+        if (surface != null && browserSurface === surface) browserSurface = null
+        val wv = surface?.webView
+        if (wv != null && webView === wv) webView = null
+    }
+
+    internal fun markResumeConsumed() {
+        resumeConsumed = true
+    }
+
+    internal fun consumeResumeUrl(): String? {
+        if (resumeConsumed) return null
+        resumeConsumed = true
+        return resumeStore.resumeUrl(sessionKey, sessionBaseUrl())
+    }
+
+    internal fun persistExternalJump(sourceUrl: String?) {
+        resumeStore.persistExternalJump(sessionKey, sessionBaseUrl(), sourceUrl)
+    }
+
+    internal fun consumeExternalJump(): String? =
+        resumeStore.consumeExternalJump(sessionKey, sessionBaseUrl())
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            com.webtoapp.core.logging.AppLogger.w("WebViewActivity", "Memory pressure (level=$level)")
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+
+        com.webtoapp.core.logging.AppLogger.w("WebViewActivity", "Low memory, skipped manual GC")
+    }
+
+    override fun finish() {
+        super.finish()
+        HostPreviewMotion.onFinish(this)
+    }
+
+    override fun onDestroy() {
+        if (!previewStarted) {
+            super.onDestroy()
+            return
+        }
+        pageResume?.detach()
+        directoryPickerHost.cancelPending()
+        com.webtoapp.core.webview.DirectoryPickerRegistry.uninstall(directoryPickerHost)
+
+        if (trackedAppId > 0) usageTracker?.trackClose(trackedAppId)
+
+        if (isFinishing) resumeStore.clear(sessionKey)
+
+        backgroundMedia.close()
+        mediaSessionBridge?.release()
+        mediaSessionBridge = null
+        geckoMediaAdapter?.runCatching { release() }
+        geckoMediaAdapter = null
+
+        android.webkit.CookieManager.getInstance().flush()
+        webView?.let { wv ->
+            wv.stopLoading()
+
+            wv.onPause()
+            wv.webChromeClient = null
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            wv.removeAllViews()
+            wv.destroy()
+        }
+        webView = null
+
+        try {
+            com.webtoapp.core.webview.PacProxyManager(this).clearProxy()
+        } catch (_: Exception) {}
+        com.webtoapp.core.engine.GeckoViewEngine.applyProxyConfig(
+            com.webtoapp.core.engine.ProxyConfig(mode = "NONE")
+        )
+
+        super.onDestroy()
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun WebViewScreen(
+    appId: Long,
+    directUrl: String?,
+    previewApp: com.webtoapp.data.model.WebApp? = null,
+    savedApp: WebApp? = null,
+    swipeRefreshEnabled: Boolean,
+    swipeRefreshZone: SwipeRefreshZone,
+    testUrl: String? = null,
+    testModuleIds: List<String>? = null,
+    onStatusBarConfigChanged: ((com.webtoapp.data.model.WebViewConfig) -> Unit)? = null,
+    onStatusBarAppearanceChanged: (StatusBarAppearance) -> Unit = {},
+    onSavedAppLoaded: ((WebApp) -> Unit)? = null,
+    onWebViewCreated: (WebView, WebApp?) -> Unit,
+    onFileChooser: (ValueCallback<Array<Uri>>?, WebChromeClient.FileChooserParams?) -> Boolean,
+    onShowCustomView: (View, WebChromeClient.CustomViewCallback?) -> Unit,
+    onHideCustomView: () -> Unit,
+    onFullscreenModeChanged: (Boolean) -> Unit
+) {
+    val context = LocalContext.current
+    val activity = context as android.app.Activity
+    val repository = WebToAppApplication.repository
+    val activation = WebToAppApplication.activation
+    val announcement = remember(previewApp) {
+        if (previewApp == null) WebToAppApplication.announcement
+        else AnnouncementManager(context.applicationContext, DraftAnnouncementStore())
+    }
+    val adBlocker = WebToAppApplication.adBlock
+
+    val isTestMode = !testUrl.isNullOrBlank()
+
+    var webApp by remember { mutableStateOf<WebApp?>(null) }
+    var isLoading by remember { mutableStateOf(true) }
+    var loadProgress by remember { mutableIntStateOf(0) }
+    var currentUrl by remember { mutableStateOf("") }
+    var pageTitle by remember { mutableStateOf("") }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var showActivationDialog by remember { mutableStateOf(false) }
+    val showAnnouncementDialog = remember(appId, previewApp) { mutableStateOf(false) }
+    var remainingDaysNotice by remember {
+        mutableStateOf<com.webtoapp.core.activation.RemainingDaysNotice?>(null)
+    }
+    var remainingDaysIncludeSplash by remember { mutableStateOf(false) }
+
+    var remoteDeliveredUrl by remember { mutableStateOf<String?>(null) }
+
+    var isActivated by remember { mutableStateOf(false) }
+
+    var isActivationChecked by remember { mutableStateOf(false) }
+
+    var webViewRecreationKey by remember { mutableIntStateOf(0) }
+    var memoryTeardownPending by remember { mutableStateOf(false) }
+    var canGoBack by remember { mutableStateOf(false) }
+    var canGoForward by remember { mutableStateOf(false) }
+    var isRefreshing by remember { mutableStateOf(false) }
+
+    var showSplash by remember { mutableStateOf(false) }
+    var splashCountdown by remember { mutableIntStateOf(0) }
+    var originalOrientation by remember { mutableIntStateOf(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) }
+
+    val musicApp = webApp?.takeIf { it.bgmEnabled && !it.bgmConfig?.playlist.isNullOrEmpty() }
+    val tracks = remember(musicApp?.bgmConfig) { musicApp?.orderedBgmTracks() }
+    val musicConfig = remember(tracks, musicApp?.bgmConfig) {
+        if (tracks != null) musicApp?.previewBgmConfig(tracks) else null
+    }
+    val bgmState = rememberBgmPlayerState(context, musicConfig, isActivationChecked && isActivated, tracks)
+
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var browserSurfaceRef by remember { mutableStateOf<BrowserSurface?>(null) }
+
+    fun loadInBrowser(url: String) {
+        val surface = browserSurfaceRef
+        if (surface != null) surface.loadUrl(url) else webViewRef?.loadUrl(url)
+    }
+
+    fun reloadBrowser() {
+        val surface = browserSurfaceRef
+        if (surface != null) surface.reload() else webViewRef?.reload()
+    }
+
+    var showLongPressMenu by remember { mutableStateOf(false) }
+    var longPressResult by remember { mutableStateOf<LongPressHandler.LongPressResult?>(null) }
+    var longPressTouchX by remember { mutableFloatStateOf(0f) }
+    var longPressTouchY by remember { mutableFloatStateOf(0f) }
+    val scope = rememberCoroutineScope()
+    val longPressHandler = remember { LongPressHandler(context, scope) }
+
+    var browserReady by remember(appId, previewApp) { mutableStateOf(false) }
+
+    suspend fun openPreviewAnnouncement() {
+        val notice = webApp?.enabledAnnouncement
+        if (isActivated && notice != null && announcement.shouldShowAnnouncement(appId, notice)) {
+            showAnnouncementDialog.value = true
+        }
+        browserReady = isActivated
+    }
+
+    fun openPreviewSplash() {
+        val app = webApp ?: return
+        if (!isActivated || !app.splashEnabled) return
+        val splash = app.splashConfig ?: return
+        val mediaPath = splash.mediaPath
+        if (mediaPath != null && File(mediaPath).exists()) {
+            showSplash = true
+            splashCountdown = splash.duration
+            if (splash.orientation == SplashOrientation.LANDSCAPE) {
+                originalOrientation = activity.requestedOrientation
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            }
+        }
+    }
+
+    var showConsole by remember { mutableStateOf(false) }
+    var showFindBar by remember { mutableStateOf(false) }
+    var consoleMessages by remember { mutableStateOf<List<ConsoleLogEntry>>(emptyList()) }
+
+    var pageEdges by remember { mutableStateOf(PageEdgeColors(null, null)) }
+    var visibleTabs by remember { mutableStateOf(VisibleTabs()) }
+    var statusBarColorTracker by remember { mutableStateOf<com.webtoapp.core.webview.StatusBarPageColorTracker?>(null) }
+
+    var previewRetry by remember { mutableIntStateOf(0) }
+
+    val autoRefreshConfig = webApp?.webViewConfig
+    val autoRefreshController = rememberAutoRefreshController(
+        enabled = autoRefreshConfig?.autoRefreshEnabled == true &&
+            (webApp?.activationEnabled != true || isActivated) &&
+            (browserSurfaceRef != null || webViewRef != null),
+        intervalSec = autoRefreshConfig?.autoRefreshIntervalSec ?: 60,
+        sessionKey = webApp?.id,
+        onReload = { reloadBrowser() }
+    )
+    val autoRefreshRemaining = autoRefreshController?.remainingSeconds?.collectAsStateWithLifecycle()?.value ?: 0
+
+    fun usesPageEdgeColor(app: WebApp?): Boolean {
+        val config = app?.webViewConfig ?: return false
+        return PageEdgeChrome.usesPageEdges(config.statusBarColorMode.name, config.statusBarBackgroundType.name) ||
+            PageEdgeChrome.usesPageEdges(config.statusBarColorModeDark.name, config.statusBarBackgroundTypeDark.name)
+    }
+
+    fun updatePageColors(colors: PageEdgeColors) {
+        WindowHelper.setImeGapColor(colors.page)
+        if (!usesPageEdgeColor(webApp ?: previewApp)) return
+        pageEdges = colors
+    }
+
+    LaunchedEffect(webApp?.id, webApp?.apkExportConfig?.isolationConfig) {
+        val isolationConfig = webApp?.apkExportConfig?.isolationConfig
+        if (isolationConfig != null) {
+            try {
+                com.webtoapp.core.privacy.IsolationManager.getInstance(context)
+                    .initialize(isolationConfig)
+            } catch (e: Exception) {
+                AppLogger.e("WebViewActivity", "Preview isolation init failed", e)
+            }
+        }
+    }
+
+    LaunchedEffect(webApp) {
+        webApp?.let { app ->
+            onStatusBarConfigChanged?.invoke(app.webViewConfig)
+
+            (context as? WebViewActivity)?.let { activity ->
+                activity.geolocationPolicy = app.webViewConfig.geolocationPolicy.name
+                activity.geolocationAccuracy = app.webViewConfig.geolocationAccuracy.name
+
+                activity.refreshWindowConfig()
+            }
+
+            if (!usesPageEdgeColor(app)) {
+                pageEdges = PageEdgeColors(null, null)
+            } else {
+                statusBarColorTracker?.scheduleSample(80L, settle = true)
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            statusBarColorTracker?.detach()
+            statusBarColorTracker = null
+        }
+    }
+
+    LaunchedEffect(appId, directUrl, testUrl, previewApp) {
+        if (isTestMode) {
+            isActivated = true
+            isActivationChecked = true
+            return@LaunchedEffect
+        }
+
+        if (previewApp != null) {
+            if (!AdvancedAppTypes.awaitUsable(context, previewApp.appType)) {
+                Toast.makeText(context, Strings.advancedFeaturesOff, Toast.LENGTH_SHORT).show()
+                activity.finish()
+                return@LaunchedEffect
+            }
+            if (previewApp.adBlockEnabled) adBlocker.holdRuleInstall()
+            webApp = previewApp
+            isActivated = true
+            isActivationChecked = true
+
+            try {
+                adBlocker.prepareRuntimeFilters(
+                    context = context,
+                    enabled = previewApp.adBlockEnabled,
+                    customRules = previewApp.adBlockRules,
+                    subscriptionUrls = previewApp.adBlockSubscriptions
+                )
+            } finally {
+                if (previewApp.adBlockEnabled) adBlocker.releaseRuleInstall()
+            }
+
+            openPreviewAnnouncement()
+            (activity as? WebViewActivity)?.fullscreenVideoOrientation =
+                previewApp.webViewConfig.fullscreenVideoOrientation
+
+            when (previewApp.webViewConfig.orientationMode) {
+                com.webtoapp.data.model.OrientationMode.LANDSCAPE -> {
+                    activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                }
+                com.webtoapp.data.model.OrientationMode.REVERSE_PORTRAIT -> {
+                    activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
+                }
+                com.webtoapp.data.model.OrientationMode.REVERSE_LANDSCAPE -> {
+                    activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+                }
+                com.webtoapp.data.model.OrientationMode.SENSOR_PORTRAIT -> {
+                    activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                }
+                com.webtoapp.data.model.OrientationMode.SENSOR_LANDSCAPE -> {
+                    activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                }
+                com.webtoapp.data.model.OrientationMode.AUTO -> {
+                    activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER
+                }
+                com.webtoapp.data.model.OrientationMode.PORTRAIT -> {
+                    if (com.webtoapp.util.TvUtils.isTv(context)) {
+                        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    } else {
+                        @android.annotation.SuppressLint("SourceLockedOrientationActivity")
+                        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    }
+                }
+            }
+
+            if (previewApp.webViewConfig.screenAwakeMode == com.webtoapp.data.model.ScreenAwakeMode.ALWAYS) {
+                activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+
+            return@LaunchedEffect
+        }
+
+        if (!directUrl.isNullOrBlank()) {
+            isActivated = true
+            isActivationChecked = true
+            return@LaunchedEffect
+        }
+
+        if (appId > 0) {
+            val app = savedApp
+            if (app != null && !AdvancedAppTypes.awaitUsable(context, app.appType)) {
+                Toast.makeText(context, Strings.advancedFeaturesOff, Toast.LENGTH_SHORT).show()
+                activity.finish()
+                return@LaunchedEffect
+            }
+            if (app?.adBlockEnabled == true) adBlocker.holdRuleInstall()
+            webApp = app
+            if (app != null) {
+                try {
+                    adBlocker.prepareRuntimeFilters(
+                        context = context,
+                        enabled = app.adBlockEnabled,
+                        customRules = app.adBlockRules,
+                        subscriptionUrls = app.adBlockSubscriptions
+                    )
+                } finally {
+                    if (app.adBlockEnabled) adBlocker.releaseRuleInstall()
+                }
+
+                onSavedAppLoaded?.invoke(app)
+
+                if (app.activationEnabled) {
+
+                    val remote = app.activationRemoteConfig?.takeIf { it.enabled }
+                    val activated = if (remote != null) {
+                        activation.resolveRemoteStartup(
+                            appId,
+                            activation.buildRemoteRequest(
+                                verifyUrl = remote.verifyUrl,
+                                publicKeyBase64 = remote.publicKeyBase64,
+                                offlinePolicy = remote.offlinePolicy,
+                                deliverUrl = remote.deliverUrl,
+                                encryptUrl = remote.encryptUrl,
+                                aesKeyBase64 = remote.aesKeyBase64,
+                                deviceBound = remote.deviceBound,
+                                trustMode = remote.trustMode,
+                                pinnedCertificate = remote.pinnedCertificate,
+                                pinnedCertHost = remote.pinnedCertHost,
+                                packageName =
+                                    com.webtoapp.core.apkbuilder.ApkBuilder.resolvePackageName(app)
+                            ),
+                            reverifyEveryLaunch = app.activationRequireEveryTime
+                        )
+                    } else if (app.activationRequireEveryTime) {
+                        activation.resolveRelaunchActivation(appId, app.activationCodeList)
+                    } else {
+                        activation.resolveStartupActivation(appId)
+                    }
+                    isActivated = activated
+                    isActivationChecked = true
+                    if (activated && remote != null && remote.deliverUrl) {
+                        remoteDeliveredUrl = activation.getCachedRemoteUrl(appId)
+                    }
+                    if (!activated) {
+                        showActivationDialog = true
+                    }
+                } else {
+
+                    isActivated = true
+                    isActivationChecked = true
+                }
+
+                val launchNotice = if (
+                    isActivated &&
+                    app.activationEnabled &&
+                    app.activationRemoteConfig?.enabled != true
+                ) {
+                    activation.remainingDaysNoticeForLaunch(appId, app.activationCodeList)
+                } else {
+                    null
+                }
+                if (launchNotice != null) {
+                    remainingDaysNotice = launchNotice
+                    remainingDaysIncludeSplash = true
+                } else {
+                    openPreviewAnnouncement()
+                    openPreviewSplash()
+                }
+
+                (activity as? WebViewActivity)?.fullscreenVideoOrientation =
+                    app.webViewConfig.fullscreenVideoOrientation
+
+                when (app.webViewConfig.orientationMode) {
+                    com.webtoapp.data.model.OrientationMode.LANDSCAPE -> {
+                        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                    }
+                    com.webtoapp.data.model.OrientationMode.REVERSE_PORTRAIT -> {
+                        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
+                    }
+                    com.webtoapp.data.model.OrientationMode.REVERSE_LANDSCAPE -> {
+                        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+                    }
+                    com.webtoapp.data.model.OrientationMode.SENSOR_PORTRAIT -> {
+                        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                    }
+                    com.webtoapp.data.model.OrientationMode.SENSOR_LANDSCAPE -> {
+                        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    }
+                    com.webtoapp.data.model.OrientationMode.AUTO -> {
+
+                        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER
+                    }
+                    com.webtoapp.data.model.OrientationMode.PORTRAIT -> {
+                        if (com.webtoapp.util.TvUtils.isTv(context)) {
+
+                            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                        } else {
+
+                            @android.annotation.SuppressLint("SourceLockedOrientationActivity")
+                            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                        }
+                    }
+                }
+
+                val awakeMode = app.webViewConfig.screenAwakeMode
+                when (awakeMode) {
+                    com.webtoapp.data.model.ScreenAwakeMode.ALWAYS -> {
+                        activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                    com.webtoapp.data.model.ScreenAwakeMode.TIMED -> {
+                        activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+                        val timeoutMinutes = app.webViewConfig.screenAwakeTimeoutMinutes
+                        val timeoutMs = (if (timeoutMinutes > 0) timeoutMinutes else 30) * 60 * 1000L
+                        kotlinx.coroutines.MainScope().launch {
+                            kotlinx.coroutines.delay(timeoutMs)
+                            activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                    }
+                    com.webtoapp.data.model.ScreenAwakeMode.OFF -> {
+
+                        if (app.webViewConfig.keepScreenOn) {
+                            activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                    }
+                }
+
+                val brightness = app.webViewConfig.screenBrightness
+                if (brightness in 0..100) {
+                    val lp = activity.window.attributes
+                    lp.screenBrightness = brightness / 100f
+                    activity.window.attributes = lp
+                }
+            } else {
+
+                isActivated = true
+                isActivationChecked = true
+            }
+        } else {
+
+            isActivated = true
+            isActivationChecked = true
+        }
+    }
+
+    val activeAnnouncement = webApp?.enabledAnnouncement
+    if (isActivationChecked && isActivated && activeAnnouncement != null) {
+        AnnouncementEffects(announcement, appId, activeAnnouncement, showAnnouncementDialog)
+    }
+
+    LaunchedEffect(showSplash, splashCountdown) {
+
+        if (webApp?.splashConfig?.type == SplashType.VIDEO) return@LaunchedEffect
+
+        if (showSplash && splashCountdown > 0) {
+            delay(1000L)
+            splashCountdown--
+        } else if (showSplash && splashCountdown <= 0) {
+            showSplash = false
+
+            if (originalOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+                activity.requestedOrientation = originalOrientation
+                originalOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+    }
+
+    val previewState = rememberServerPreview(
+        app = webApp,
+        enabled = isActivated && isActivationChecked,
+        retry = previewRetry,
+        onProjectCreated = { updated ->
+            repository.updateWebApp(updated)
+            webApp = updated
+        },
+        onNavigate = ::loadInBrowser
+    )
+
+    val webViewCallbacks = remember {
+        object : WebViewCallbacks {
+            override fun onPageStarted(url: String?) {
+
+                if (url == "about:blank") return
+                (context as? WebViewActivity)?.pageResume?.onPageStarted()
+                isLoading = true
+                currentUrl = url ?: ""
+                errorMessage = null
+                if (usesPageEdgeColor(webApp ?: previewApp)) {
+                    statusBarColorTracker?.reset()
+                    pageEdges = PageEdgeColors(null, null)
+                }
+                if (!false) {
+                } else {
+                }
+            }
+
+            override fun onPageCommitVisible(url: String?) {
+                (context as? WebViewActivity)?.pageResume?.onPageCommitVisible(url)
+                statusBarColorTracker?.scheduleSample(48L, settle = true)
+            }
+
+            override fun onUrlChanged(webView: WebView?, url: String?) {
+
+                webView?.let {
+                    canGoBack = it.canGoBack()
+                    canGoForward = it.canGoForward()
+                }
+                if (url != null) currentUrl = url
+                statusBarColorTracker?.scheduleSample(48L, settle = true)
+            }
+
+            override fun onNavigationStateChanged(newCanGoBack: Boolean, newCanGoForward: Boolean) {
+                canGoBack = newCanGoBack
+                canGoForward = newCanGoForward
+            }
+
+            override fun onAndroidPermissionsRequest(permissions: Array<String>, onResult: (Boolean) -> Unit) {
+                (context as? WebViewActivity)?.handleAndroidPermissionsRequest(permissions, onResult)
+                    ?: onResult(true)
+            }
+
+            override fun onPageFinished(url: String?) {
+                if (url == "about:blank") return
+                (context as? WebViewActivity)?.pageResume?.onPageFinished(url)
+                isLoading = false
+                isRefreshing = false
+                if (url != null && !url.startsWith("file:///")) {
+                    errorMessage = null
+                }
+                currentUrl = url ?: ""
+                webViewRef?.let {
+                    canGoBack = it.canGoBack()
+                    canGoForward = it.canGoForward()
+                    VideoPosterCompat.injectScript(it)
+
+                    if (webApp?.webViewConfig?.longPressMenuEnabled ?: true) {
+                        longPressHandler.injectLongPressEnhancer(it)
+                    } else {
+                        AppLogger.d("WebViewActivity", "Skip long-press enhancer: long-press menu disabled for $url")
+                    }
+
+                    val app = webApp
+                    if (app?.translateEnabled == true && shouldTranslatePage(app.appType.name, url)) {
+                        val options = app.buildTranslateBlock()
+                        com.webtoapp.ui.shell.injectTranslateScript(
+                            it, options.targetLanguage, options.showButton, options.autoOnLoad, options.preferredEngine
+                        )
+                    }
+                    statusBarColorTracker?.scheduleSample(80L, settle = true)
+                }
+                (context as? WebViewActivity)?.mediaSessionBridge?.onPageFinishedFallback()
+            }
+
+            override fun onProgressChanged(progress: Int) {
+                loadProgress = progress
+            }
+
+            override fun onTitleChanged(title: String?) {
+                if (title == "about:blank" || title.isNullOrBlank()) return
+                pageTitle = title
+            }
+
+            override fun onIconReceived(icon: Bitmap?) {}
+
+            override fun onError(errorCode: Int, description: String) {
+                (context as? WebViewActivity)?.pageResume?.onPageFailed()
+                errorMessage = description
+                isLoading = false
+                isRefreshing = false
+            }
+
+            override fun onSslError(error: String) {
+                (context as? WebViewActivity)?.pageResume?.onPageFailed()
+                errorMessage = error
+                isLoading = false
+                isRefreshing = false
+            }
+
+            override fun onExternalAppLaunch(url: String, sourceUrl: String?) {
+                (context as? WebViewActivity)?.persistExternalJump(sourceUrl)
+            }
+
+            override fun onExternalLink(url: String) {
+                try {
+                    val safeUrl = normalizeExternalUrlForIntent(url)
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl))
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(intent)
+                } catch (e: Exception) {
+                    AppLogger.w("WebViewActivity", "No app to handle external link: $url", e)
+                    android.widget.Toast.makeText(
+                        context,
+                        Strings.cannotOpenLink,
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+
+            override fun onShowCustomView(view: View?, callback: WebChromeClient.CustomViewCallback?) {
+                errorMessage = null
+                view?.let { onShowCustomView(it, callback) }
+            }
+
+            override fun onHideCustomView() {
+                onHideCustomView()
+            }
+
+            override fun onGeolocationPermission(
+                origin: String?,
+                callback: GeolocationPermissions.Callback?
+            ) {
+
+                (activity as? WebViewActivity)?.handleGeolocationPermission(origin, callback)
+                    ?: callback?.invoke(origin, false, false)
+            }
+
+            override fun requestGeolocationAccess(onResult: (Boolean) -> Unit) {
+                (activity as? WebViewActivity)?.requestGeolocationAccess(onResult)
+                    ?: onResult(false)
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest?) {
+
+                request?.let { req ->
+                    (activity as? WebViewActivity)?.handlePermissionRequest(req)
+                        ?: req.grant(req.resources)
+                }
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest?) {
+                request?.let { (activity as? WebViewActivity)?.onCapturePermissionCanceled(it) }
+            }
+
+            override fun onShowFileChooser(
+                filePathCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: WebChromeClient.FileChooserParams?
+            ): Boolean {
+                return onFileChooser(filePathCallback, fileChooserParams)
+            }
+
+            override fun onDownloadStart(
+                url: String,
+                userAgent: String,
+                contentDisposition: String,
+                mimeType: String,
+                contentLength: Long,
+                referrer: String?
+            ) {
+
+                val effectiveApp = webApp ?: previewApp
+                DownloadHelper.handleDownload(
+                    context = context,
+                    url = url,
+                    userAgent = userAgent,
+                    contentDisposition = contentDisposition,
+                    mimeType = mimeType,
+                    referrer = referrer,
+                    downloadLocationMode = effectiveApp?.webViewConfig?.downloadLocationMode
+                        ?: com.webtoapp.data.model.DownloadLocationMode.SYSTEM_DOWNLOAD,
+                    customDownloadDirUri = effectiveApp?.webViewConfig?.customDownloadDirUri ?: "",
+                    albumName = effectiveApp?.webViewConfig?.mediaAlbumName ?: "",
+                    openDownloadedApks = effectiveApp?.webViewConfig?.openDownloadedApks == true,
+                    onBlobDownload = { blobUrl, filename ->
+                        val safeBlobUrl = org.json.JSONObject.quote(blobUrl)
+                        val safeFilename = org.json.JSONObject.quote(filename)
+
+                        webViewRef?.evaluateJavascript("""
+                            (function() {
+                                try {
+                                    const blobUrl = $safeBlobUrl;
+                                    const filename = $safeFilename;
+                                    const LARGE_FILE_THRESHOLD = 10 * 1024 * 1024;
+                                    const CHUNK_SIZE = 512 * 1024;
+
+                                    function uint8ToBase64(u8) {
+                                        const S = 8192; const p = [];
+                                        for (let i = 0; i < u8.length; i += S) p.push(String.fromCharCode.apply(null, u8.subarray(i, i + S)));
+                                        return btoa(p.join(''));
+                                    }
+
+                                    function processChunked(blob, fname) {
+                                        const mimeType = blob.type || 'application/octet-stream';
+                                        if (!window.AndroidDownload || !window.AndroidDownload.startChunkedDownload) {
+                                            processSmall(blob, fname); return;
+                                        }
+                                        const did = window.AndroidDownload.startChunkedDownload(fname, mimeType, blob.size);
+                                        let off = 0, ci = 0; const tc = Math.ceil(blob.size / CHUNK_SIZE);
+                                        function next() {
+                                            if (off >= blob.size) { window.AndroidDownload.finishChunkedDownload(did); return; }
+                                            blob.slice(off, off + CHUNK_SIZE).arrayBuffer().then(function(ab) {
+                                                window.AndroidDownload.appendChunk(did, uint8ToBase64(new Uint8Array(ab)), ci, tc);
+                                                off += CHUNK_SIZE; ci++;
+                                                setTimeout(next, 0);
+                                            });
+                                        }
+                                        next();
+                                    }
+
+                                    function processSmall(blob, fname) {
+                                        const reader = new FileReader();
+                                        reader.onloadend = function() {
+                                            const base64Data = reader.result.split(',')[1];
+                                            const mimeType = blob.type || 'application/octet-stream';
+                                            if (window.AndroidDownload && window.AndroidDownload.saveBase64File) {
+                                                window.AndroidDownload.saveBase64File(base64Data, fname, mimeType);
+                                            }
+                                        };
+                                        reader.readAsDataURL(blob);
+                                    }
+
+                                    if (blobUrl.startsWith('data:')) {
+                                        const parts = blobUrl.split(',');
+                                        const meta = parts[0];
+                                        const base64Data = parts[1];
+                                        const mimeMatch = meta.match(/data:([^;]+)/);
+                                        const mimeType = mimeMatch ? mimeMatch[1] : 'application/octet-stream';
+                                        if (window.AndroidDownload && window.AndroidDownload.saveBase64File) {
+                                            window.AndroidDownload.saveBase64File(base64Data, filename, mimeType);
+                                        }
+                                    } else if (blobUrl.startsWith('blob:')) {
+                                        const cachedBlob = window.__wtaBlobMap && window.__wtaBlobMap.get(blobUrl);
+                                        function dispatch(blob) {
+                                            if (blob.size > LARGE_FILE_THRESHOLD) {
+                                                processChunked(blob, filename);
+                                            } else {
+                                                processSmall(blob, filename);
+                                            }
+                                        }
+                                        function reportFailure(err) {
+                                            console.error('[DownloadHelper] Blob fetch failed:', err);
+                                            if (window.AndroidDownload && window.AndroidDownload.showToast) {
+                                                window.AndroidDownload.showToast('${Strings.downloadFailedWithReason}' + (err && err.message ? err.message : 'blob unavailable'));
+                                            }
+                                        }
+                                        if (cachedBlob) {
+                                            dispatch(cachedBlob);
+                                        } else if (window.__wtaResolveBlob) {
+                                            window.__wtaResolveBlob(blobUrl)
+                                                .then(function(blob) {
+                                                    if (blob) dispatch(blob);
+                                                    else reportFailure(new Error('blob not resolvable'));
+                                                })
+                                                .catch(reportFailure);
+                                        } else {
+                                            fetch(blobUrl)
+                                                .then(function(r) { return r.blob(); })
+                                                .then(dispatch)
+                                                .catch(reportFailure);
+                                        }
+                                    }
+                                } catch(e) {
+                                    console.error('[DownloadHelper] Error:', e);
+                                }
+                            })();
+                        """.trimIndent(), null)
+                    }
+                )
+            }
+
+            override fun onExternalDownloadResponse(
+                url: String,
+                userAgent: String,
+                contentDisposition: String,
+                mimeType: String,
+                contentLength: Long,
+                body: java.io.InputStream
+            ) {
+                val effectiveConfig = (webApp ?: previewApp)?.webViewConfig
+                    ?: com.webtoapp.data.model.WebViewConfig()
+                val filename = DownloadHelper.parseFileName(url, contentDisposition, mimeType)
+                com.webtoapp.core.webview.DownloadBridge(
+                    context,
+                    scope,
+                    effectiveConfig.downloadLocationMode,
+                    effectiveConfig.customDownloadDirUri,
+                    effectiveConfig.mediaAlbumName,
+                    openDownloadedApks = effectiveConfig.openDownloadedApks
+                ).saveExternalDownload(body, filename, mimeType)
+            }
+
+            override fun onLongPress(webView: WebView, x: Float, y: Float): Boolean {
+
+                val hitResult = webView.hitTestResult
+                val hitType = hitResult.type
+                val isLink = hitType == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+                             hitType == WebView.HitTestResult.ANCHOR_TYPE
+                val hapticOnActionOnly = webApp?.webViewConfig?.longPressHapticOnActionOnly == true
+
+                val menuEnabled = webApp?.webViewConfig?.longPressMenuEnabled ?: true
+                if (!menuEnabled) {
+                    return isLink
+                }
+
+                if (hitType == WebView.HitTestResult.EDIT_TEXT_TYPE ||
+                    hitType == WebView.HitTestResult.UNKNOWN_TYPE) {
+                    return LongPressHapticGate.finish(webView, hapticOnActionOnly, false)
+                }
+
+                longPressHandler.getLongPressDetails(webView, x, y) { result ->
+                    when (result) {
+                        is LongPressHandler.LongPressResult.Image,
+                        is LongPressHandler.LongPressResult.Video,
+                        is LongPressHandler.LongPressResult.Link,
+                        is LongPressHandler.LongPressResult.ImageLink -> {
+                            longPressResult = result
+                            longPressTouchX = x
+                            longPressTouchY = y
+                            showLongPressMenu = true
+                        }
+                        is LongPressHandler.LongPressResult.Text,
+                        is LongPressHandler.LongPressResult.None -> {
+
+                        }
+                    }
+                }
+
+                val handled = when (hitType) {
+                    WebView.HitTestResult.IMAGE_TYPE,
+                    WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE,
+                    WebView.HitTestResult.SRC_ANCHOR_TYPE,
+                    WebView.HitTestResult.ANCHOR_TYPE -> true
+                    else -> false
+                }
+                return LongPressHapticGate.finish(webView, hapticOnActionOnly, handled)
+            }
+
+            override fun onConsoleMessage(level: Int, message: String, sourceId: String, lineNumber: Int) {
+                val consoleLevel = when (level) {
+                    0 -> ConsoleLevel.DEBUG
+                    1 -> ConsoleLevel.LOG
+                    2 -> ConsoleLevel.INFO
+                    3 -> ConsoleLevel.WARNING
+                    4 -> ConsoleLevel.ERROR
+                    else -> ConsoleLevel.LOG
+                }
+                AppLogger.d("WebViewConsole", "[$consoleLevel] $message ($sourceId:$lineNumber)")
+                if (level >= 3 && isOwnInjectionMarker(message)) {
+                    val line = "[$consoleLevel] $message ($sourceId:$lineNumber)"
+                    if (level >= 4) AppLogger.e("WebViewConsole", line) else AppLogger.w("WebViewConsole", line)
+                }
+                consoleMessages = (consoleMessages + ConsoleLogEntry(
+                    level = consoleLevel,
+                    message = message,
+                    source = sourceId,
+                    lineNumber = lineNumber,
+                    timestamp = System.currentTimeMillis()
+                )).takeLast(CONSOLE_LOG_CAP)
+            }
+
+            override fun onRenderProcessGone(webView: WebView, didCrash: Boolean) {
+                errorMessage = null
+                if (webViewRef !== webView && browserSurfaceRef?.webView !== webView) return
+                AppLogger.w("WebViewActivity", "Render process gone (crash=$didCrash), triggering WebView recreation")
+                if (webViewRef === webView) webViewRef = null
+                if (browserSurfaceRef?.webView === webView) browserSurfaceRef = null
+                (context as? WebViewActivity)?.clearWebViewRefs(webView)
+                statusBarColorTracker?.detach()
+                statusBarColorTracker = null
+
+                val app = webApp
+                if (app?.appType == com.webtoapp.data.model.AppType.MULTI_WEB) return
+
+                webViewRecreationKey++
+
+                if (app?.appType?.hasPreviewServer() == true) previewRetry++
+            }
+        }
+    }
+
+    val webViewManager = remember { WebViewManager(context, adBlocker) }
+
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                val skipProbe = com.webtoapp.core.webview.FileChooserLifetime.consumeResumeProbeSkip()
+                if (com.webtoapp.core.webview.FileChooserLifetime.isOpen() || skipProbe) {
+                    return@LifecycleEventObserver
+                }
+                if (memoryTeardownPending) {
+                    memoryTeardownPending = false
+                    webViewRecreationKey++
+                    return@LifecycleEventObserver
+                }
+                val wv = webViewRef
+                if (wv != null && !isLoading) {
+                    com.webtoapp.core.webview.RendererLivenessProbe.probe(
+                        wv,
+                        stillCurrent = { webViewRef === wv }
+                    ) {
+                        AppLogger.w("WebViewActivity", "Renderer unresponsive after resume — recreating WebView")
+                        webViewCallbacks.onRenderProcessGone(wv, false)
+                        webViewManager.destroyRetiredWebView(wv)
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val componentCallbacks = object : android.content.ComponentCallbacks2 {
+            override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {}
+            override fun onLowMemory() {}
+            override fun onTrimMemory(level: Int) {
+                if (!com.webtoapp.core.webview.WebViewMemoryTrimmer.onTrimMemory(level)) return
+                if (com.webtoapp.core.webview.FileChooserLifetime.isOpen()) {
+                    AppLogger.w("WebViewActivity", "WebView callback in flight — keeping the WebView through trim")
+                    return
+                }
+                val wv = webViewRef ?: return
+                if (memoryTeardownPending) return
+                (context as? WebViewActivity)?.stashWebViewState(wv)
+                AppLogger.w("WebViewActivity", "TRIM_MEMORY_COMPLETE — tearing down WebView, will rebuild on resume")
+                webViewManager.destroyRetiredWebView(wv)
+                webViewRef = null
+                browserSurfaceRef = null
+                (context as? WebViewActivity)?.clearWebViewRefs()
+                memoryTeardownPending = true
+            }
+        }
+        context.registerComponentCallbacks(componentCallbacks)
+        onDispose { context.unregisterComponentCallbacks(componentCallbacks) }
+    }
+
+    val localHttpServer = remember { LocalHttpServer.getInstance(context) }
+
+    val targetResolution = remember(directUrl, webApp, testUrl, remoteDeliveredUrl) {
+        val app = webApp
+        when {
+
+            !testUrl.isNullOrBlank() -> normalizeWebUrlForSecurity(testUrl) to null
+            !directUrl.isNullOrBlank() -> normalizeWebUrlForSecurity(directUrl) to null
+            app?.appType == com.webtoapp.data.model.AppType.WORDPRESS -> {
+
+                "about:blank" to null
+            }
+            app?.appType == com.webtoapp.data.model.AppType.PHP_APP -> {
+
+                "about:blank" to null
+            }
+            app?.appType == com.webtoapp.data.model.AppType.PYTHON_APP -> {
+
+                "about:blank" to null
+            }
+            app?.appType == com.webtoapp.data.model.AppType.NODEJS_APP -> {
+
+                "about:blank" to null
+            }
+            app?.appType == com.webtoapp.data.model.AppType.GO_APP -> {
+
+                "about:blank" to null
+            }
+            app?.appType == com.webtoapp.data.model.AppType.MULTI_WEB -> {
+
+                val firstSite = app.multiWebConfig?.sites?.firstOrNull { it.enabled && (it.url.isNotBlank() || it.localFilePath.isNotBlank()) }
+                (firstSite?.getEffectiveUrl() ?: "about:blank") to null
+            }
+            app?.appType == com.webtoapp.data.model.AppType.HTML ||
+            app?.appType == com.webtoapp.data.model.AppType.FRONTEND -> {
+
+                val projectId = app.htmlConfig?.projectId ?: ""
+                val entryFile = app.htmlConfig?.getValidEntryFile() ?: "index.html"
+                val htmlDir = File(context.filesDir, "html_projects/$projectId")
+
+                AppLogger.d("WebViewActivity", "========== HTML App Debug Info ==========")
+                AppLogger.d("WebViewActivity", "projectId: '$projectId'")
+                AppLogger.d("WebViewActivity", "entryFile: '$entryFile'")
+                AppLogger.d("WebViewActivity", "htmlDir: ${htmlDir.absolutePath}")
+                AppLogger.d("WebViewActivity", "htmlDir.exists(): ${htmlDir.exists()}")
+                AppLogger.d("WebViewActivity", "htmlConfig: ${app.htmlConfig}")
+                AppLogger.d("WebViewActivity", "htmlConfig.files: ${app.htmlConfig?.files}")
+
+                if (htmlDir.exists()) {
+                    val files = htmlDir.listFiles()
+                    AppLogger.d("WebViewActivity", "Directory file list (${files?.size ?: 0}):")
+                    files?.forEach { file ->
+                        AppLogger.d("WebViewActivity", "  - ${file.name} (${file.length()} bytes)")
+                    }
+
+                    val entryFilePath = File(htmlDir, entryFile)
+                    AppLogger.d("WebViewActivity", "Entry file path: ${entryFilePath.absolutePath}")
+                    AppLogger.d("WebViewActivity", "Entry file exists: ${entryFilePath.exists()}")
+                }
+                AppLogger.d("WebViewActivity", "=========================================")
+
+                if (htmlDir.exists()) {
+                    try {
+
+                        val usesFileScheme = HtmlRuntimeLoadInspector.useFileScheme(
+                            mode = app.htmlConfig?.loadMode ?: HtmlLoadMode.AUTO,
+                            rootDir = htmlDir,
+                            crossOriginIsolation = app.webViewConfig.enableCrossOriginIsolation
+                        )
+                        if (usesFileScheme) {
+                            localHttpServer.stop()
+                            val normalizedEntry = entryFile.removePrefix("/").ifBlank { "index.html" }
+                            val targetUrl = Uri.fromFile(File(htmlDir, normalizedEntry)).toString()
+                            AppLogger.d("WebViewActivity", "Target URL (file compatibility): $targetUrl")
+                            targetUrl to null
+                        } else {
+                            val enableLocalIsolation = app.webViewConfig.enableCrossOriginIsolation ||
+                                LocalHttpServer.shouldEnableCrossOriginIsolation(htmlDir)
+                            val preferredPort = app.htmlConfig?.port?.takeIf { it > 0 }
+                                ?: LocalHttpServer.stablePortForPackageName(
+                                    if (projectId.isNotBlank()) "html:$projectId" else "html:preview"
+                                )
+                            val conflictPolicy = PortManager.ConflictPolicy.fromName(
+                                app.htmlConfig?.portConflictMode?.name
+                            )
+                            val baseUrl = localHttpServer.start(
+                                rootDir = htmlDir,
+                                enableCrossOriginIsolation = enableLocalIsolation,
+                                owner = if (projectId.isNotBlank()) projectId else "html-preview",
+                                conflictPolicy = conflictPolicy,
+                                preferredPort = preferredPort
+                            )
+                            val cacheBust = "_wta_v=" + projectId.takeIf { it.isNotBlank() }?.hashCode()
+                            val targetUrl = "$baseUrl/${Uri.encode(entryFile.removePrefix("/").ifBlank { "index.html" }, "/")}?$cacheBust"
+                            AppLogger.d("WebViewActivity", "Target URL: $targetUrl, crossOriginIsolation=$enableLocalIsolation")
+                            targetUrl to null
+                        }
+                    } catch (e: Exception) {
+                        AppLogger.e("WebViewActivity", "Failed to start local server", e)
+                        val msg = when (e) {
+                            is PortConflictException -> "${Strings.portConflictTitle}: ${e.port}"
+                            else -> e.message ?: Strings.serverStartFailed
+                        }
+                        "" to msg
+                    }
+                } else {
+                    AppLogger.w("WebViewActivity", "HTML project directory does not exist: ${htmlDir.absolutePath}")
+                    "" to null
+                }
+            }
+            else -> normalizeWebUrlForSecurity(remoteDeliveredUrl ?: app?.url) to null
+        }
+    }
+    val targetUrl = targetResolution.first
+    LaunchedEffect(targetResolution.second) {
+        targetResolution.second?.let { errorMessage = it }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+
+        }
+    }
+
+    val hideToolbar = !isTestMode && (webApp ?: previewApp ?: savedApp)?.webViewConfig?.hideToolbar == true
+
+    val toolbarEnabled = !isTestMode && webApp?.webViewConfig?.browserToolbarEnabled == true
+
+    val toolbarCfg = webApp?.webViewConfig
+    val hasAnyToolbarItem = toolbarCfg?.let {
+        hasAnyToolbarItem(
+            toolbarShowTitle = it.toolbarShowTitle,
+            toolbarShowUrl = it.toolbarShowUrl,
+            toolbarShowBack = it.toolbarShowBack,
+            toolbarShowForward = it.toolbarShowForward,
+            toolbarShowRefresh = it.toolbarShowRefresh,
+            toolbarShowConsole = it.toolbarShowConsole,
+            toolbarShowFind = it.toolbarShowFind
+        )
+    } == true
+    val shouldShowTopBar = isBrowserToolbarVisible(toolbarEnabled, hasAnyToolbarItem)
+    val chromeHost = remember { BrowserChromeHost() }
+
+    val browserToolbarVisibility = toolbarCfg?.let {
+        resolveToolbarButtons(
+            toolbarEnabled = toolbarEnabled,
+            toolbarShowTitle = it.toolbarShowTitle,
+            toolbarShowUrl = it.toolbarShowUrl,
+            toolbarShowBack = it.toolbarShowBack,
+            toolbarShowForward = it.toolbarShowForward,
+            toolbarShowRefresh = it.toolbarShowRefresh,
+            toolbarShowConsole = it.toolbarShowConsole,
+            toolbarShowFind = it.toolbarShowFind
+        )
+    }
+
+    val previewPluginEntryStyle = com.webtoapp.core.plugin.PluginEntryStyle.TOOLBAR
+    val previewPluginPanelStyle = com.webtoapp.core.plugin.PluginPanelStyle.BOTTOM_SHEET
+
+    LaunchedEffect(hideToolbar) {
+
+        onFullscreenModeChanged(hideToolbar)
+    }
+
+    val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
+    val previewDark = com.webtoapp.ui.theme.LocalIsDarkTheme.current
+    LaunchedEffect(systemDark, previewDark) {
+        statusBarColorTracker?.reset()
+        statusBarColorTracker?.scheduleSample(56L, settle = true)
+    }
+
+    val statusConfig = (webApp ?: previewApp)?.webViewConfig
+    val sampleRenderedTop = androidx.compose.runtime.rememberUpdatedState(
+        usesPageEdgeColor(webApp ?: previewApp) && statusConfig != null &&
+            (!hideToolbar || shouldShowTopBar || statusConfig.showStatusBarInFullscreen ||
+                statusConfig.showNavigationBarInFullscreen || statusConfig.fullscreenPadTop > 0 ||
+                statusConfig.fullscreenPadBottom > 0 || statusConfig.fullscreenPadStart > 0 || statusConfig.fullscreenPadEnd > 0)
+    )
+    val statusBarHeightDp = statusConfig?.statusBarHeightDp ?: -1
+    val previewMode = if (previewDark) statusConfig?.statusBarColorModeDark else statusConfig?.statusBarColorMode
+    val sampleRenderedBottom = androidx.compose.runtime.rememberUpdatedState(
+        statusConfig != null && PageEdgeChrome.needsBottomSample(
+            previewMode?.name,
+            !hideToolbar || statusConfig.showNavigationBarInFullscreen,
+            statusConfig.fullscreenPadBottom
+        )
+    )
+    val previewBgType = if (previewDark) statusConfig?.statusBarBackgroundTypeDark else statusConfig?.statusBarBackgroundType
+    val customBand = if (previewDark) statusConfig?.statusBarColorDark else statusConfig?.statusBarColor
+    val classicSystemBars = WindowHelper.isClassicKeyboardResize(statusConfig?.keyboardAdjustMode)
+
+    val imagePath = if (previewDark) statusConfig?.statusBarBackgroundImageDark else statusConfig?.statusBarBackgroundImage
+    val statusImage = rememberStatusBarImage(
+        imagePath.takeIf { previewBgType?.name == "IMAGE" && !classicSystemBars && (!hideToolbar || statusConfig?.showStatusBarInFullscreen == true) },
+        statusBarHeightDp
+    )
+    val appearance = resolveStatusBarAppearance(
+        mode = previewMode?.name ?: "TRANSPARENT",
+        customColor = customBand,
+        backgroundType = previewBgType?.name ?: "COLOR",
+        imageSamples = statusImage?.samples,
+        backgroundAlpha = (if (previewDark) statusConfig?.statusBarBackgroundAlphaDark else statusConfig?.statusBarBackgroundAlpha) ?: 1f,
+        darkIcons = if (previewDark) statusConfig?.statusBarDarkIconsDark else statusConfig?.statusBarDarkIcons,
+        pageTop = pageEdges.top,
+        pageForeground = pageEdges.stableTopForeground(),
+        topTabs = visibleTabs.top,
+        bottomTabs = visibleTabs.bottom,
+        pageBottom = pageEdges.bottom,
+        navigationBehindContent = hideToolbar,
+        themeColor = (if (shouldShowTopBar) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.background).toArgb(),
+        pageBehindBar = hideToolbar && !shouldShowTopBar,
+        browserToolbarVisible = shouldShowTopBar,
+        classicWindow = classicSystemBars
+    )
+
+    val isMultiWeb = webApp?.appType == com.webtoapp.data.model.AppType.MULTI_WEB
+    val sitePluginEntry = remember(webApp?.id) { mutableStateOf(false) }
+    val previewPluginsEnabled = (isTestMode && !testModuleIds.isNullOrEmpty()) ||
+        (if (isMultiWeb) sitePluginEntry.value else webApp?.pluginsEnabled == true)
+    Box(modifier = Modifier.fillMaxSize()) {
+    CompositionLocalProvider(
+        LocalBrowserChromeHost provides if (shouldShowTopBar) chromeHost else null,
+        LocalMultiWebPluginEntry provides sitePluginEntry
+    ) {
+    Scaffold(
+
+        contentWindowInsets = webViewScaffoldInsets(hideToolbar, toolbarCfg?.keyboardAdjustMode),
+        modifier = if (hideToolbar) Modifier.fillMaxSize() else Modifier,
+        topBar = {
+            if (shouldShowTopBar) {
+                val testSubtitle = if (isTestMode && !testModuleIds.isNullOrEmpty()) {
+                    Strings.testingModules.format(testModuleIds.size)
+                } else {
+                    ""
+                }
+                BrowserChromeBar(
+                    title = if (isTestMode) Strings.moduleTestMode else pageTitle.ifEmpty { webApp?.name ?: "WebApp" },
+                    showTitle = isTestMode || browserToolbarVisibility?.showTitle == true,
+                    url = if (testSubtitle.isNotEmpty()) testSubtitle else currentUrl,
+                    showUrl = testSubtitle.isNotEmpty() || (isTestMode || browserToolbarVisibility?.showUrl == true),
+                    showBack = isTestMode || browserToolbarVisibility?.showBack == true,
+                    showForward = isTestMode || browserToolbarVisibility?.showForward == true,
+                    showRefresh = isTestMode || browserToolbarVisibility?.showRefresh == true ||
+                        chromeHost.refreshAction != null,
+                    canGoBack = canGoBack,
+                    canGoForward = canGoForward,
+                    onBack = {
+                        (context as? AppCompatActivity)?.let { activity ->
+                            if (browserSurfaceRef != null) {
+                                ShellWebViewNavigation.goBackOrFinish(activity, browserSurfaceRef)
+                            } else {
+                                ShellWebViewNavigation.goBackOrFinish(activity, webViewRef)
+                            }
+                        }
+                    },
+                    onForward = { browserSurfaceRef?.goForward() ?: webViewRef?.goForward() },
+                    onRefresh = chromeHost.refreshAction ?: { reloadBrowser() },
+                    showConsoleButton = isTestMode || browserToolbarVisibility?.showConsoleButton == true,
+                    consoleExpanded = showConsole,
+                    onToggleConsole = { showConsole = !showConsole },
+                    consoleErrorCount = consoleMessages.count { it.level == ConsoleLevel.ERROR },
+                    showFindButton = isTestMode || browserToolbarVisibility?.showFind == true,
+                    findExpanded = showFindBar,
+                    onToggleFind = { showFindBar = !showFindBar },
+                    showPluginButton = previewPluginsEnabled,
+                    onManageLogins = webApp?.takeIf {
+                        isActivationChecked && isActivated &&
+                            (it.webViewConfig.webViewLoginsEnabled || it.webViewConfig.geckoLoginsEnabled)
+                    }?.let { app ->
+                        com.webtoapp.core.engine.LoginOwner.project(app.id, app.createdAt)
+                    }?.let { owner ->
+                        { com.webtoapp.core.engine.GeckoLoginDialogs.manage(context, owner) }
+                    },
+                    leadingAction = chromeHost.leadingAction
+                )
+            }
+        }
+    ) { padding ->
+
+        val density = LocalDensity.current
+
+        val systemStatusBarHeightDp = if (classicSystemBars) {
+            0.dp
+        } else {
+            val topInsetPx = WindowInsets.statusBars.getTop(density)
+            if (topInsetPx > 0) {
+                with(density) { topInsetPx.toDp() }
+            } else {
+                0.dp
+            }
+        }
+
+        val actualStatusBarPadding = if (statusBarHeightDp >= 0) statusBarHeightDp.dp else systemStatusBarHeightDp
+
+        val barOverlaysContent = previewBgType?.name == "IMAGE" ||
+            previewMode == com.webtoapp.data.model.StatusBarColorMode.TRANSPARENT
+
+        val padTop = (webApp?.webViewConfig?.fullscreenPadTop ?: 0).dp
+        val padStart = (webApp?.webViewConfig?.fullscreenPadStart ?: 0).dp
+        val padEnd = (webApp?.webViewConfig?.fullscreenPadEnd ?: 0).dp
+        val padBottom = effectiveBottomContentPadding(
+            (toolbarCfg?.fullscreenPadBottom ?: 0).dp,
+            toolbarCfg?.keyboardAdjustMode
+        )
+        val bottomBandPx = with(density) { padBottom.toPx() }
+        val bands = Modifier.pageEdgeBands(appearance, bottomBandPx)
+
+        val contentPadding = when {
+            !hideToolbar || shouldShowTopBar -> padding
+            webApp?.webViewConfig?.showStatusBarInFullscreen == true -> {
+                PaddingValues(
+                    top = (if (barOverlaysContent) 0.dp else actualStatusBarPadding) + padTop,
+                    start = padStart,
+                    end = padEnd,
+                    bottom = padBottom
+                )
+            }
+            else -> PaddingValues(top = padTop, start = padStart, end = padEnd, bottom = padBottom)
+        }
+        val bandModifier = if (hideToolbar && !shouldShowTopBar) bands else Modifier
+        val contentModifier = bandModifier.fillMaxSize().padding(contentPadding).then(
+            if (isMultiWeb) {
+                Modifier.consumeWindowInsets(contentPadding)
+            } else Modifier
+        )
+
+        Box(modifier = contentModifier) {
+
+            if (autoRefreshRemaining > 0 && autoRefreshConfig?.autoRefreshShowCountdown == true) {
+                AutoRefreshCountdownChip(
+                    remainingSeconds = autoRefreshRemaining,
+                    onClick = { autoRefreshController?.pauseBriefly() },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                )
+            }
+
+            AnimatedVisibility(
+                visible = isLoading,
+                enter = WtaFadeIn,
+                exit = WtaFadeOut
+            ) {
+                LinearProgressIndicator(
+                    progress = { loadProgress / 100f },
+                    modifier = Modifier.fillMaxWidth(),
+                    gapSize = ProgressIndicatorDefaults.LinearIndicatorTrackGapSize
+                )
+            }
+
+            if (!isActivationChecked && webApp?.activationEnabled == true) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    WtaLoadingIndicator()
+                }
+            }
+
+            else if (!isActivated && webApp?.activationEnabled == true) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            Icons.Default.Lock,
+                            contentDescription = null,
+                            modifier = Modifier.size(64.dp),
+                            tint = MaterialTheme.colorScheme.outline
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Text(Strings.pleaseActivateApp)
+                        Spacer(modifier = Modifier.height(16.dp))
+                        WtaButton(onClick = { showActivationDialog = true }) {
+                            Text(Strings.enterActivationCode)
+                        }
+                    }
+                }
+            } else if (webApp?.appType == com.webtoapp.data.model.AppType.MULTI_WEB && isActivationChecked) {
+
+                val mwApp = webApp
+                val multiWebConfig = mwApp?.multiWebConfig
+                if (mwApp != null && multiWebConfig != null && multiWebConfig.sites.isNotEmpty()) {
+                    val previewConfig by androidx.compose.runtime.produceState<com.webtoapp.core.shell.ShellConfig?>(
+                        initialValue = null, mwApp
+                    ) {
+                        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            mwApp.buildMultiWebPreview(context)
+                        }
+                    }
+                    val pluginStore = remember {
+                        com.webtoapp.core.plugin.PluginStore.getInstance(context)
+                    }
+                    val installedPlugins by pluginStore.plugins.collectAsStateWithLifecycle()
+                    val builtInPlugins by pluginStore.builtInPlugins.collectAsStateWithLifecycle()
+                    val hiddenBuiltIns by pluginStore.hiddenBuiltIns.collectAsStateWithLifecycle()
+                    val mwPlugins by androidx.compose.runtime.produceState<
+                        Pair<List<String>, List<com.webtoapp.core.shell.EmbeddedShellPlugin>>?
+                    >(
+                        initialValue = null,
+                        mwApp.pluginsEnabled,
+                        mwApp.pluginIds,
+                        installedPlugins,
+                        builtInPlugins,
+                        hiddenBuiltIns
+                    ) {
+                        value = if (!mwApp.pluginsEnabled) {
+                            emptyList<String>() to emptyList()
+                        } else {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                pluginStore.awaitLoaded()
+                                val ids = pluginStore.effectiveIds(true, mwApp.pluginIds)
+                                val embedded = pluginStore.resolveForInjection(ids)
+                                    .map { com.webtoapp.core.shell.EmbeddedShellPlugin.fromResolved(it) }
+                                ids to embedded
+                            }
+                        }
+                    }
+                    val readyPlugins = mwPlugins
+                    val readyConfig = previewConfig
+                    if (readyPlugins != null && readyConfig != null) {
+                        val isTv = remember(context) { com.webtoapp.util.TvUtils.isTv(context) }
+                        val shellConfig = remember(
+                            readyConfig, mwApp, readyPlugins, previewPluginEntryStyle, previewPluginPanelStyle,
+                            swipeRefreshEnabled, swipeRefreshZone, isTv
+                        ) {
+                            readyConfig.copy(
+                                webViewConfig = readyConfig.webViewConfig.copy(
+                                    swipeRefreshEnabled = swipeRefreshEnabled,
+                                    swipeRefreshZone = swipeRefreshZone.name
+                                ),
+                                pluginsEnabled = mwApp.pluginsEnabled,
+                                pluginIds = readyPlugins.first,
+                                embeddedPlugins = readyPlugins.second,
+                                pluginEntryStyle = previewPluginEntryStyle.name,
+                                pluginPanelStyle = previewPluginPanelStyle.name,
+                                browserDisguiseConfig = mwApp.browserDisguiseConfig,
+                                deviceDisguiseConfig = mwApp.deviceDisguiseConfig
+                            ).forDevice(isTv)
+                        }
+                        val parentWebViewConfig = remember(shellConfig.webViewConfig) {
+                            com.webtoapp.ui.shell.buildWebViewConfig(shellConfig)
+                        }
+                        androidx.compose.runtime.CompositionLocalProvider(
+                            com.webtoapp.ui.shell.LocalPageScrollTracker provides statusBarColorTracker
+                        ) {
+                            com.webtoapp.ui.shell.MultiWebShellMode(
+                                config = shellConfig,
+                                previewAppId = mwApp.id,
+                                previewCreatedAt = mwApp.createdAt,
+                                webViewConfig = parentWebViewConfig,
+                                webViewCallbacks = webViewCallbacks,
+                                webViewManager = webViewManager,
+                                onVisibleTabsChanged = { visibleTabs = it },
+                                onWebViewCreated = { wv ->
+                                    statusBarColorTracker?.detach()
+                                    val tracker = com.webtoapp.core.webview.StatusBarPageColorTracker(
+                                        webView = wv,
+                                        shouldSample = { true },
+                                        shouldSampleRenderedTop = { sampleRenderedTop.value },
+                                        shouldSampleRenderedBottom = { sampleRenderedBottom.value },
+                                        onColors = ::updatePageColors
+                                    )
+                                    tracker.attach()
+                                    statusBarColorTracker = tracker
+                                    webViewRef = wv
+                                    onWebViewCreated(wv, null)
+                                    tracker.scheduleSample(80L, settle = true)
+                                },
+                                swipeRefreshEnabled = parentWebViewConfig.swipeRefreshEnabled,
+                                isRefreshing = isRefreshing,
+                                onRefresh = { isRefreshing = true },
+                                onBrowserSurfaceCreated = { surface ->
+                                    browserSurfaceRef = surface
+                                    (context as? WebViewActivity)?.browserSurface = surface
+                                    if (surface.webView == null &&
+                                        (mwApp.webViewConfig.enableMediaSession || mwApp.webViewConfig.backgroundMediaPlayback)
+                                    ) {
+                                        val geckoEngine = surface.engine as? com.webtoapp.core.engine.GeckoViewEngine
+                                        if (geckoEngine != null) {
+                                            (context as? WebViewActivity)?.let { host ->
+                                                host.geckoMediaAdapter?.runCatching { release() }
+                                                host.geckoMediaAdapter = com.webtoapp.core.engine.GeckoMediaSessionAdapter(host, geckoEngine)
+                                                host.backgroundMedia.bind(host.geckoMediaAdapter)
+                                            }
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                    }
+                } else {
+
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                Icons.Filled.Language, null,
+                                modifier = Modifier.size(64.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                            )
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Text(
+                                Strings.multiWebNoSites,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            } else if (webApp?.appType == com.webtoapp.data.model.AppType.WEB &&
+                webApp?.webViewConfig?.browserLaunch?.external == true
+            ) {
+                if (browserReady && isActivationChecked && isActivated && !showSplash && !showAnnouncementDialog.value) {
+                    val config = requireNotNull(webApp).webViewConfig
+                    com.webtoapp.ui.shell.BrowserLaunchScreen(activity, config.browserLaunch, targetUrl, config.orientationMode.name, true)
+                }
+            } else if (targetUrl.isNotEmpty() && isActivationChecked) {
+
+                key(webViewRecreationKey) {
+
+                var isConsoleExpanded by remember { mutableStateOf(false) }
+
+                Box(modifier = Modifier.fillMaxSize()) {
+
+                    AndroidView(
+                        factory = factory@{ ctx ->
+                            val parked = com.webtoapp.core.webview.FileChooserLifetime.takeDetachedWebView()
+                            if (parked != null) {
+                                return@factory WebSwipeRefreshLayout(ctx).apply {
+                                    layoutParams = ViewGroup.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT
+                                    )
+                                    val surface = com.webtoapp.core.engine.BrowserSurface.fromWebView(parked)
+                                    tag = surface
+                                    browserSurfaceRef = surface
+                                    (context as? WebViewActivity)?.browserSurface = surface
+                                    webViewRef = parked
+                                    onWebViewCreated(parked, webApp)
+                                    (context as? WebViewActivity)?.attachPageResume(webApp, surface)
+                                    addView(parked)
+                                }
+                            }
+                            WebSwipeRefreshLayout(ctx).apply {
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                                setColorSchemeColors(
+                                    android.graphics.Color.parseColor("#6750A4"),
+                                    android.graphics.Color.parseColor("#7F67BE")
+                                )
+                                val explicitTestIds = isTestMode && !testModuleIds.isNullOrEmpty()
+                                val pluginIds = if (explicitTestIds) {
+                                    testModuleIds!!
+                                } else {
+                                    webApp?.pluginIds ?: emptyList()
+                                }
+
+                                val pluginsEnabled = if (explicitTestIds) {
+                                    true
+                                } else {
+                                    webApp?.pluginsEnabled == true
+                                }
+
+                                val effectiveWebApp = webApp?.withPreviewBrowserSettings()
+                                val previewEngineType = webApp?.apkExportConfig?.engineType
+                                    ?: if (webApp?.webViewConfig?.dnsConfig?.echEffective == true) "GECKOVIEW" else "SYSTEM_WEBVIEW"
+                                val previewWebViewConfig = (effectiveWebApp?.webViewConfig ?: com.webtoapp.data.model.WebViewConfig()).let { cfg ->
+                                    if (cfg.clearBrowsingDataOnLaunch) {
+                                        cfg.copy(cacheEnabled = false, pwaOfflineEnabled = false)
+                                    } else {
+                                        cfg
+                                    }
+                                }
+                                val surface = EngineViewFactory.create(
+                                    context = ctx,
+                                    engineTypeName = previewEngineType,
+                                    config = previewWebViewConfig,
+                                    webViewManager = webViewManager,
+                                    callbacks = webViewCallbacks,
+                                    adBlocker = { com.webtoapp.WebToAppApplication.adBlock },
+                                    pluginsEnabled = pluginsEnabled,
+                                    pluginEntryStyle = previewPluginEntryStyle,
+                                    pluginPanelStyle = previewPluginPanelStyle,
+                                    expectLatePluginPayloads = pluginsEnabled,
+                                    browserDisguiseConfig = webApp?.browserDisguiseConfig,
+                                    deviceDisguiseConfig = webApp?.deviceDisguiseConfig,
+                                    appOriginUrl = webApp?.url.orEmpty(),
+                                    loginScope = webApp?.let { app ->
+                                        com.webtoapp.core.engine.LoginOwner.project(app.id, app.createdAt)
+                                            ?.let { com.webtoapp.core.engine.LoginScope(it) }
+                                    }
+                                )
+                                val previewWebView = surface.webView
+                                val previewGecko = surface.engine as? com.webtoapp.core.engine.GeckoViewEngine
+                                if (pluginsEnabled && (previewWebView != null || previewGecko != null)) {
+                                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                                        val store = com.webtoapp.core.plugin.PluginStore.getInstance(ctx)
+                                        val ids = if (explicitTestIds) {
+                                            pluginIds
+                                        } else {
+                                            store.awaitLoaded()
+                                            store.effectiveIds(true, pluginIds)
+                                        }
+                                        if (ids.isEmpty()) return@launch
+                                        val payloads = store.resolveForInjection(ids)
+                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                            if (previewWebView != null) {
+                                                webViewManager.updatePluginPayloads(previewWebView, payloads)
+                                            } else {
+                                                previewGecko?.setPluginPayloads(payloads, enabled = true)
+                                            }
+                                        }
+                                    }
+                                }
+                                tag = surface
+                                browserSurfaceRef = surface
+                                (context as? WebViewActivity)?.let { host ->
+                                    host.browserSurface = surface
+                                    host.attachPageResume(webApp, surface)
+                                }
+                                val createdWebView = surface.webView
+                                if (createdWebView == null &&
+                                    (webApp?.webViewConfig?.enableMediaSession == true ||
+                                        webApp?.webViewConfig?.backgroundMediaPlayback == true)
+                                ) {
+                                    val geckoEngine = surface.engine as? com.webtoapp.core.engine.GeckoViewEngine
+                                    if (geckoEngine != null) {
+                                        (context as? WebViewActivity)?.let { host ->
+                                            host.geckoMediaAdapter?.runCatching { release() }
+                                            host.geckoMediaAdapter = com.webtoapp.core.engine.GeckoMediaSessionAdapter(host, geckoEngine)
+                                            host.backgroundMedia.bind(host.geckoMediaAdapter)
+                                        }
+                                    }
+                                }
+                                if (createdWebView != null) {
+                                    createdWebView.apply {
+                                    layoutParams = ViewGroup.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT
+                                    )
+                                    if (effectiveWebApp != null) {
+                                        if (effectiveWebApp.webViewConfig.enableNativeBridge ||
+                                            effectiveWebApp.webViewConfig.enableNotificationPolyfill
+                                        ) {
+                                            val nb = com.webtoapp.core.webview.NativeBridge(
+                                                context = context,
+                                                scope = scope,
+                                                webViewProvider = { this },
+                                                capabilities = if (effectiveWebApp.webViewConfig.enableNativeBridge) {
+                                                    effectiveWebApp.webViewConfig.nativeBridgeCapabilities
+                                                        .withNotificationPolyfill(
+                                                            effectiveWebApp.webViewConfig.enableNotificationPolyfill
+                                                        )
+                                                } else {
+                                                    com.webtoapp.data.model.notificationPolyfillOnlyCapabilities()
+                                                },
+                                                corsBypass = effectiveWebApp.webViewConfig.enableCorsBypass,
+                                                downloadLocationMode = effectiveWebApp.webViewConfig.downloadLocationMode,
+                                                customDownloadDirUri = effectiveWebApp.webViewConfig.customDownloadDirUri,
+                                                mediaAlbumName = effectiveWebApp.webViewConfig.mediaAlbumName,
+                                                appOriginUrl = effectiveWebApp.url,
+                                                localMediaKinds = if (effectiveWebApp.webViewConfig.enableNativeBridge) {
+                                                    effectiveWebApp.apkExportConfig?.runtimePermissions?.mediaReadKinds().orEmpty()
+                                                } else emptyList(),
+                                                mediaOriginUrl = when (effectiveWebApp.appType.name) {
+                                                    "HTML", "FRONTEND", "NODEJS_APP", "PHP_APP", "PYTHON_APP", "GO_APP", "WORDPRESS" -> targetUrl
+                                                    else -> effectiveWebApp.url
+                                                },
+                                                directoryGrantKey = if (effectiveWebApp.id > 0) {
+                                                    "app-${effectiveWebApp.id}"
+                                                } else {
+                                                    "draft-${effectiveWebApp.packageName ?: effectiveWebApp.url}"
+                                                }
+                                            )
+                                            addJavascriptInterface(
+                                                nb,
+                                                com.webtoapp.core.webview.NativeBridge.JS_INTERFACE_NAME
+                                            )
+                                            (context as? WebViewActivity)?.nativeBridge = nb
+                                            nb.installDirectoryHelper(this)
+                                        } else if (effectiveWebApp.webViewConfig.enablePrivateNetworkBridge || effectiveWebApp.webViewConfig.enableCorsBypass) {
+                                            val privateNetworkBridge = com.webtoapp.core.webview.PrivateNetworkNativeBridgeAdapter(
+                                                context = context,
+                                                scope = scope,
+                                                webViewProvider = { this },
+                                                corsBypass = effectiveWebApp.webViewConfig.enableCorsBypass,
+                                                appOriginUrl = effectiveWebApp.url
+                                            )
+                                            addJavascriptInterface(
+                                                privateNetworkBridge,
+                                                com.webtoapp.core.webview.NativeBridge.JS_INTERFACE_NAME
+                                            )
+                                        } else {
+                                            removeJavascriptInterface(
+                                                com.webtoapp.core.webview.NativeBridge.JS_INTERFACE_NAME
+                                            )
+                                        }
+                                    }
+
+                                    val currentApp = webApp
+                                    if (currentApp?.appType == com.webtoapp.data.model.AppType.HTML ||
+                                        currentApp?.appType == com.webtoapp.data.model.AppType.FRONTEND) {
+                                        settings.apply {
+                                            allowFileAccess = true
+                                            allowContentAccess = true
+                                            @Suppress("DEPRECATION")
+                                            allowFileAccessFromFileURLs = currentApp.webViewConfig.allowFileAccessFromFileURLs
+                                            @Suppress("DEPRECATION")
+                                            allowUniversalAccessFromFileURLs = currentApp.webViewConfig.allowUniversalAccessFromFileURLs
+                                            javaScriptEnabled = currentApp.htmlConfig?.enableJavaScript ?: true
+                                            domStorageEnabled = currentApp.htmlConfig?.enableLocalStorage ?: true
+                                            mediaPlaybackRequiresUserGesture = false
+                                        }
+                                    }
+
+                                    var lastTouchX = 0f
+                                    var lastTouchY = 0f
+                                    var downFromFinger = false
+                                    setOnTouchListener { view, event ->
+                                        when (event.actionMasked) {
+                                            MotionEvent.ACTION_DOWN -> {
+                                                lastTouchX = event.x
+                                                lastTouchY = event.y
+                                                downFromFinger =
+                                                    event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
+                                                if (event.isFromSource(android.view.InputDevice.SOURCE_MOUSE)) {
+                                                    view.requestFocus()
+                                                }
+                                            }
+                                            MotionEvent.ACTION_MOVE -> {
+                                                lastTouchX = event.x
+                                                lastTouchY = event.y
+                                            }
+                                            MotionEvent.ACTION_UP -> {
+                                                view.performClick()
+                                                downFromFinger = false
+                                            }
+                                            MotionEvent.ACTION_CANCEL -> downFromFinger = false
+                                        }
+                                        false
+                                    }
+                                    setOnLongClickListener {
+                                        if (downFromFinger) {
+                                            webViewCallbacks.onLongPress(this, lastTouchX, lastTouchY)
+                                        } else {
+                                            false
+                                        }
+                                    }
+
+                                    statusBarColorTracker?.detach()
+                                    val tracker = com.webtoapp.core.webview.StatusBarPageColorTracker(
+                                        webView = this,
+                                        shouldSample = { true },
+                                        shouldSampleRenderedTop = { sampleRenderedTop.value },
+                                        shouldSampleRenderedBottom = { sampleRenderedBottom.value },
+                                        onColors = ::updatePageColors
+                                    )
+                                    tracker.attach()
+                                    statusBarColorTracker = tracker
+                                    onWebViewCreated(this, webApp)
+
+                                    webViewRef = this
+
+                                    tracker.scheduleSample(80L, settle = true)
+                                    val host = context as? WebViewActivity
+                                    val savedState = host?.consumeWebViewState()
+                                    val restoreGuard = com.webtoapp.core.webview.WebViewRestoreGuard
+                                    val restored = savedState?.let { restoreGuard.restoreHistory(this, it) }
+                                    val restoredUrl = restored?.currentItem?.url ?: savedState?.let(restoreGuard::fallbackUrl)
+                                    val externalJumpUrl = if (restoredUrl != null) host?.consumeExternalJump() else null
+                                    if (restoredUrl != null && restoreGuard.isUsableRestoredUrl(restoredUrl, externalJumpUrl)) {
+                                        host?.markResumeConsumed()
+                                        host?.pageResume?.restoreFromHistory(restoredUrl)
+                                        adBlocker.runWhenRulesInstalled {
+                                            if (restored != null) reload() else loadUrl(restoredUrl)
+                                        }
+                                    } else {
+                                        val startUrl = host?.resolveBrowserStartUrl(targetUrl) ?: targetUrl
+                                        adBlocker.runWhenRulesInstalled { loadUrl(startUrl) }
+                                    }
+                                    }
+                                    addView(createdWebView)
+                                } else {
+                                    webViewRef = null
+                                    addView(
+                                        surface.view,
+                                        ViewGroup.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT
+                                        )
+                                    )
+                                    if (targetUrl.isNotEmpty()) {
+                                        val startUrl = (context as? WebViewActivity)?.resolveBrowserStartUrl(targetUrl) ?: targetUrl
+                                        adBlocker.runWhenRulesInstalled { loadInBrowser(startUrl) }
+                                    }
+                                }
+                            }
+                        },
+                        update = { swipeLayout ->
+                            swipeLayout.bindRefresh(swipeRefreshEnabled, swipeRefreshZone, isRefreshing) {
+                                isRefreshing = true
+                            }
+                        },
+                        onRelease = { swipeLayout ->
+                            val surface = swipeLayout.tag as? BrowserSurface
+                            val retained = surface?.webView
+                            val retired = retained != null && webViewManager.isWebViewRetired(retained)
+                            if (!retired && retained != null &&
+                                com.webtoapp.core.webview.FileChooserLifetime.shouldRetain(retained)
+                            ) {
+                                (retained.parent as? android.view.ViewGroup)?.removeView(retained)
+                                swipeLayout.removeAllViews()
+                            } else {
+                                if (!retired) {
+                                    surface?.webView?.let { webViewManager.discardWebView(it) }
+                                    surface?.destroy()
+                                }
+                                if (browserSurfaceRef === surface) browserSurfaceRef = null
+                                (context as? WebViewActivity)?.releaseSurfaceRefs(surface)
+                                swipeLayout.removeAllViews()
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    BrowserInputPanels(
+                        keyboardAdjustMode = toolbarCfg?.keyboardAdjustMode,
+                        contentPadding = contentPadding,
+                        showConsole = showConsole,
+                        showFindBar = showFindBar,
+                        console = {
+                            ConsolePanel(
+                                consoleMessages = consoleMessages,
+                                isExpanded = isConsoleExpanded,
+                                onExpandToggle = { isConsoleExpanded = !isConsoleExpanded },
+                                onClear = { consoleMessages = emptyList() },
+                                onRunScript = { script ->
+                                    val appendResult: (String?) -> Unit = { result ->
+                                        consoleMessages = (consoleMessages + ConsoleLogEntry(
+                                            level = ConsoleLevel.LOG,
+                                            message = "=> $result",
+                                            source = "eval",
+                                            lineNumber = 0,
+                                            timestamp = System.currentTimeMillis()
+                                        )).takeLast(CONSOLE_LOG_CAP)
+                                    }
+                                    val surface = browserSurfaceRef
+                                    if (surface != null) {
+                                        surface.evaluateJavascript(script, appendResult)
+                                    } else {
+                                        webViewRef?.evaluateJavascript(script, appendResult)
+                                    }
+                                },
+                                onClose = { showConsole = false }
+                            )
+                        },
+                        findBar = {
+                            com.webtoapp.ui.shell.FindInPageBar(
+                                surface = browserSurfaceRef ?: webViewRef?.let {
+                                    com.webtoapp.core.engine.BrowserSurface.fromWebView(it)
+                                },
+                                onClose = { showFindBar = false }
+                            )
+                        }
+                    )
+                }
+                }
+            } else if (webApp == null) {
+
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    WtaLoadingIndicator()
+                }
+            }
+
+            webApp?.let { app ->
+                com.webtoapp.ui.shared.VirtualControllerLayer(
+                    app.webViewConfig.virtualController, browserSurfaceRef, currentUrl, isLoading,
+                    (context as? WebViewActivity)?.customView, "preview-${app.id}"
+                )
+            }
+            BgmOverlays(bgmState)
+
+            ServerPreviewOverlay(previewState) { previewRetry++ }
+
+            if (webApp?.webViewConfig?.showFloatingBackButton == true &&
+                !shouldShowTopBar &&
+                canGoBack
+            ) {
+                var fabAlpha by remember { mutableFloatStateOf(0.9f) }
+                var fadeKey by remember { mutableIntStateOf(0) }
+
+                LaunchedEffect(canGoBack, fadeKey) {
+                    fabAlpha = 0.9f
+                    delay(3000L)
+
+                    val steps = 20
+                    val stepDelay = 30L
+                    for (i in 1..steps) {
+                        fabAlpha = 0.9f - (0.65f * i / steps)
+                        delay(stepDelay)
+                    }
+                }
+
+                androidx.compose.material3.SmallFloatingActionButton(
+                    onClick = {
+                        fadeKey++
+                        (context as? AppCompatActivity)?.let { activity ->
+                            if (browserSurfaceRef != null) {
+                                ShellWebViewNavigation.goBackOrFinish(activity, browserSurfaceRef)
+                            } else {
+                                ShellWebViewNavigation.goBackOrFinish(activity, webViewRef)
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 12.dp, top = actualStatusBarPadding + 8.dp)
+                        .graphicsLayer { alpha = fabAlpha },
+                    elevation = androidx.compose.material3.FloatingActionButtonDefaults.elevation(
+                        defaultElevation = 0.dp,
+                        pressedElevation = 0.dp,
+                        focusedElevation = 0.dp,
+                        hoveredElevation = 0.dp
+                    ),
+                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                    contentColor = MaterialTheme.colorScheme.onSurface
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = Strings.cdBack)
+                }
+            }
+
+            errorMessage?.let { error ->
+                Card(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Default.Error,
+                            null,
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(error, modifier = Modifier.weight(weight = 1f, fill = true))
+                        TextButton(onClick = {
+                            val report = com.webtoapp.ui.components.buildErrorReport(
+                                scope = "WebView load error",
+                                message = error,
+                                contextLines = listOf("url=${webApp?.url ?: directUrl ?: testUrl ?: "-"}")
+                            )
+                            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("WebToApp Error", report))
+                            android.widget.Toast.makeText(context, Strings.errorCopied, android.widget.Toast.LENGTH_SHORT).show()
+                        }) {
+                            Text(Strings.errorCopyDetails)
+                        }
+                        TextButton(onClick = { errorMessage = null }) {
+                            Text(Strings.close)
+                        }
+                    }
+                }
+            }
+
+            if (previewPluginsEnabled) {
+                val pluginEngineName = webApp?.apkExportConfig?.engineType
+                val pluginWebConfig = webApp?.webViewConfig ?: com.webtoapp.data.model.WebViewConfig()
+                val pluginsUnsupported = remember(pluginEngineName, pluginWebConfig.dnsConfig.echEffective) {
+                    com.webtoapp.core.engine.EngineViewFactory.resolveEngineType(
+                        pluginEngineName,
+                        pluginWebConfig,
+                        context
+                    ) == com.webtoapp.core.engine.EngineType.GECKOVIEW
+                }
+                com.webtoapp.ui.plugin.PluginSurfaceHost(
+                    entryStyle = previewPluginEntryStyle,
+                    keyboardAdjustMode = pluginWebConfig.keyboardAdjustMode,
+                    toolbarVisible = shouldShowTopBar,
+                    floatingHandleModifier = if (isMultiWeb) Modifier else Modifier.consumeWindowInsets(contentPadding),
+                    pluginsUnsupported = pluginsUnsupported
+                )
+            }
+
+        }
+    }
+    }
+
+    SideEffect { onStatusBarAppearanceChanged(appearance) }
+    if (!hideToolbar || statusConfig?.showStatusBarInFullscreen == true) {
+        StatusBarOverlay(appearance, statusBarHeightDp, Modifier.align(Alignment.TopStart), statusImage)
+    }
+
+    }
+
+    if (showActivationDialog) {
+        val activationStatus by androidx.compose.runtime.produceState<com.webtoapp.core.activation.ActivationStatus?>(initialValue = null) {
+            value = try {
+                activation.getActivationStatus(appId)
+            } catch (e: Exception) {
+                null
+            }
+        }
+
+        com.webtoapp.ui.components.EnhancedActivationDialog(
+            onDismiss = { showActivationDialog = false },
+            onActivate = { code ->
+                val remote = webApp?.activationRemoteConfig?.takeIf { it.enabled }
+                if (remote != null) {
+                    val result = activation.verifyRemoteActivation(
+                        appId,
+                        code,
+                        activation.buildRemoteRequest(
+                            verifyUrl = remote.verifyUrl,
+                            publicKeyBase64 = remote.publicKeyBase64,
+                            offlinePolicy = remote.offlinePolicy,
+                            deliverUrl = remote.deliverUrl,
+                            encryptUrl = remote.encryptUrl,
+                            aesKeyBase64 = remote.aesKeyBase64,
+                            deviceBound = remote.deviceBound,
+                            trustMode = remote.trustMode,
+                            pinnedCertificate = remote.pinnedCertificate,
+                            pinnedCertHost = remote.pinnedCertHost,
+                            packageName = webApp?.let {
+                                com.webtoapp.core.apkbuilder.ApkBuilder.resolvePackageName(it)
+                            }
+                        )
+                    )
+                    if (result is com.webtoapp.core.activation.ActivationResult.Success && remote.deliverUrl) {
+                        remoteDeliveredUrl = result.url
+                    }
+                    return@EnhancedActivationDialog result
+                }
+                val allCodes = webApp?.activationCodeList ?: emptyList()
+                return@EnhancedActivationDialog activation.verifyActivationCodeWithObjects(appId, code, allCodes)
+            },
+            activationStatus = activationStatus,
+            customTitle = webApp?.activationDialogConfig?.title ?: "",
+            customSubtitle = webApp?.activationDialogConfig?.subtitle ?: "",
+            customInputLabel = webApp?.activationDialogConfig?.inputLabel ?: "",
+            customButtonText = webApp?.activationDialogConfig?.buttonText ?: ""
+        )
+
+        LaunchedEffect(Unit) {
+            activation.isActivated(appId).collect { activated ->
+                if (activated) {
+                    isActivated = true
+                    val remoteOn = webApp?.activationRemoteConfig?.enabled == true
+                    val notice = if (!remoteOn) {
+                        activation.remainingDaysNoticeForLaunch(
+                            appId,
+                            webApp?.activationCodeList.orEmpty()
+                        )
+                    } else {
+                        null
+                    }
+                    showActivationDialog = false
+                    if (notice != null) {
+                        remainingDaysNotice = notice
+                        remainingDaysIncludeSplash = false
+                    } else {
+                        openPreviewAnnouncement()
+                    }
+                }
+            }
+        }
+    }
+
+    remainingDaysNotice?.let { notice ->
+        com.webtoapp.ui.components.RemainingDaysNoticeDialog(
+            notice = notice,
+            onDismiss = {
+                val includeSplash = remainingDaysIncludeSplash
+                remainingDaysNotice = null
+                scope.launch {
+                    openPreviewAnnouncement()
+                    if (includeSplash) openPreviewSplash()
+                }
+            }
+        )
+    }
+
+    if (showAnnouncementDialog.value && activeAnnouncement != null) {
+        val ann = activeAnnouncement
+        com.webtoapp.ui.components.announcement.AnnouncementDialog(
+            config = com.webtoapp.ui.components.announcement.AnnouncementConfig(
+                announcement = ann,
+                template = ann.template.toUiTemplate(),
+                customIconBitmap = ann.customIconPath?.let { p ->
+                    try { com.webtoapp.util.BoundedBitmaps.decodeBoundedBitmapFile(p) } catch (e: Exception) { null }
+                }
+            ),
+            onDismiss = {
+                showAnnouncementDialog.value = false
+                val scope = (context as? AppCompatActivity)?.lifecycleScope
+                scope?.launch {
+                    announcement.markAnnouncementShown(appId, ann.version)
+                }
+            },
+            onLinkClick = { url ->
+                try {
+                    val safeUrl = normalizeExternalUrlForIntent(url)
+                    if (safeUrl.isBlank()) {
+                        Toast.makeText(context, Strings.cannotOpenLink, Toast.LENGTH_SHORT).show()
+                    } else {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl))
+                        context.startActivity(intent)
+                    }
+                } catch (e: Exception) {
+                    Toast.makeText(context, Strings.cannotOpenLink, Toast.LENGTH_SHORT).show()
+                }
+            },
+            onNeverShowChecked = { checked ->
+                if (checked) {
+                    val scope = (context as? AppCompatActivity)?.lifecycleScope
+                    scope?.launch {
+                        announcement.markNeverShow(appId)
+                    }
+                }
+            }
+        )
+    }
+
+    val closeSplash = {
+        showSplash = false
+
+        if (originalOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+            activity.requestedOrientation = originalOrientation
+            originalOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    AnimatedVisibility(
+        visible = showSplash,
+        enter = fadeIn(animationSpec = tween(300)),
+        exit = fadeOut(animationSpec = tween(300))
+    ) {
+        webApp?.splashConfig?.let { splashConfig ->
+            SplashOverlay(
+                splashConfig = splashConfig,
+                countdown = splashCountdown,
+
+                onSkip = if (splashConfig.clickToSkip) { closeSplash } else null,
+
+                onComplete = closeSplash
+            )
+        }
+    }
+
+    if (showLongPressMenu && longPressResult != null) {
+        WebViewLongPressMenu(
+            menuStyle = webApp?.webViewConfig?.longPressMenuStyle ?: LongPressMenuStyle.FULL,
+            result = longPressResult!!,
+            touchX = longPressTouchX,
+            touchY = longPressTouchY,
+            longPressHandler = longPressHandler,
+            onDismiss = {
+                showLongPressMenu = false
+                longPressResult = null
+            }
+        )
+    }
+}

@@ -1,0 +1,151 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="../../plugin-ui/panel.css">
+<style>
+.preview {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 18px 24px;
+  background: #f6f9ff;
+  color: #1b1c23;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  font: 42px Georgia, serif;
+}
+.sample {
+  display: grid;
+  gap: 7px;
+  flex: 1;
+}
+.sample i {
+  height: 5px;
+  border-radius: 4px;
+  background: currentColor;
+  opacity: 0.55;
+}
+.sample i:first-child {
+  width: 62%;
+  background: var(--accent);
+  opacity: 1;
+}
+.sample i:last-child {
+  width: 82%;
+}
+</style>
+<script type="hcj/page">
+;(function () {
+  'use strict'
+
+  let enabled = !!hcj.config.get('enabled', false)
+  let brightness = Number(hcj.config.get('brightness', 100))
+  let contrast = Number(hcj.config.get('contrast', 92))
+  const style = document.getElementById('wta-dark-mode') || document.createElement('style')
+  style.id = 'wta-dark-mode'
+  function apply() {
+    if (!enabled) {
+      style.remove()
+      hcj.badge('')
+      return
+    }
+    if (!document.documentElement) {
+      requestAnimationFrame(apply)
+      return
+    }
+    const filter = 'invert(1) hue-rotate(180deg)'
+    style.textContent =
+      'html{background:#eee!important;filter:' +
+      filter +
+      ' brightness(' +
+      brightness +
+      '%) contrast(' +
+      contrast +
+      '%)!important}' +
+      'img,video,canvas,svg image,embed,object,[style*="background-image: url("]{filter:' +
+      filter +
+      '!important}'
+    if (!style.isConnected) (document.head || document.documentElement).append(style)
+    hcj.badge('●', '#4355b9')
+  }
+  function publish() {
+    hcj.panel.send({ lang: hcj.lang, enabled, brightness, contrast })
+  }
+  function toggle() {
+    enabled = !enabled
+    hcj.config.set('enabled', enabled)
+    apply()
+    publish()
+  }
+  hcj.on('action', toggle)
+  hcj.panel.onMessage(({ cmd, arg }) => {
+    if (cmd === 'toggle') return toggle()
+    if (cmd === 'brightness' || cmd === 'contrast' || cmd === 'reset') {
+      if (cmd === 'reset') {
+        brightness = 100
+        contrast = 92
+      } else if (Number.isFinite(arg)) {
+        if (cmd === 'brightness') brightness = Math.max(50, Math.min(110, arg))
+        else contrast = Math.max(60, Math.min(130, arg))
+      }
+      hcj.config.set('brightness', brightness)
+      hcj.config.set('contrast', contrast)
+      apply()
+    }
+    publish()
+  })
+  if (enabled || style.isConnected) apply()
+})()
+</script>
+</head>
+<body>
+<main></main>
+<div id="notice" role="status"></div>
+<script src="../../plugin-ui/panel.js"></script>
+<script>
+connect(
+  {
+    mode: '深色模式|Dark mode|الوضع الداكن|Modo escuro|Modo oscuro|Mode sombre|Dunkelmodus|Тёмная тема|ダークモード|다크 모드',
+    brightness: '亮度|Brightness|السطوع|Brilho|Brillo|Luminosité|Helligkeit|Яркость|明るさ|밝기',
+    contrast:
+      '对比度|Contrast|التباين|Contraste|Contraste|Contraste|Kontrast|Контраст|コントラスト|대비'
+  },
+  (m) => {
+    const preview = box('preview', el('b', '', 'Aa'), box('sample', el('i'), el('i'), el('i')))
+    if (m.enabled)
+      preview.style.filter =
+        'invert(1) hue-rotate(180deg) brightness(' + m.brightness + '%) contrast(' + m.contrast + '%)'
+    root.replaceChildren(
+      preview,
+      box(
+        'group',
+        toggle(t('mode'), m.enabled, () => send('toggle'))
+      )
+    )
+    for (const [key, min, max] of [
+      ['brightness', 50, 110],
+      ['contrast', 60, 130]
+    ]) {
+      const input = field(t(key), 'range')
+      Object.assign(input, { min, max, value: m[key], disabled: !m.enabled })
+      const value = el('b', '', input.value + '%')
+      input.oninput = () => {
+        value.textContent = input.value + '%'
+        preview.style.filter =
+          'invert(1) hue-rotate(180deg) brightness(' +
+          (key === 'brightness' ? input.value : m.brightness) +
+          '%) contrast(' +
+          (key === 'contrast' ? input.value : m.contrast) +
+          '%)'
+      }
+      input.onchange = () => send(key, Number(input.value))
+      root.append(box('row', el('span', 'grow', t(key)), value), input)
+    }
+    root.append(btn(t('reset'), () => send('reset'), 'flat', 'refresh'))
+  }
+)
+</script>
+</body>
+</html>

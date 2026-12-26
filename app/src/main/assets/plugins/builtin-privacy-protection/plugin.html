@@ -1,0 +1,185 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="../../plugin-ui/panel.css">
+<script type="hcj/page">
+;(function () {
+  'use strict'
+
+  function install() {
+    const settings = Object.assign(
+      { tracking: true, fingerprint: true, cookies: false },
+      hcj.config.get('privacy', {})
+    )
+    const trackers = [
+      'google-analytics.com',
+      'googletagmanager.com',
+      'facebook.net',
+      'doubleclick.net',
+      'googlesyndication.com',
+      'adservice.google.com',
+      'hotjar.com',
+      'mixpanel.com',
+      'segment.io',
+      'segment.com',
+      'amplitude.com',
+      'clarity.ms',
+      'umeng.com',
+      'umengcloud.com',
+      'cnzz.com',
+      'hm.baidu.com'
+    ]
+    let count = 0
+    function blocked(input) {
+      if (!settings.tracking) return false
+      let url
+      try {
+        url = new URL(input?.url || input, document.baseURI)
+      } catch (e) {
+        return false
+      }
+      const host = url.hostname.replace(/\.$/, '')
+      if (
+        !trackers.some((domain) => host === domain || host.endsWith('.' + domain)) &&
+        !(/(^|\.)facebook\.com$/.test(host) && /^\/tr(\/|$)/.test(url.pathname))
+      )
+        return false
+      count++
+      return true
+    }
+    const fetchPage = window.fetch
+    if (fetchPage)
+      window.fetch = function (input) {
+        if (blocked(input)) return Promise.reject(new TypeError('Failed to fetch'))
+        return fetchPage.apply(this, arguments)
+      }
+    const requests = new WeakMap()
+    const xhr = XMLHttpRequest.prototype
+    const open = xhr.open,
+      transmit = xhr.send
+    xhr.open = function (method, url) {
+      const result = open.apply(this, arguments)
+      requests.set(this, url)
+      return result
+    }
+    xhr.send = function () {
+      if (!blocked(requests.get(this))) return transmit.apply(this, arguments)
+      this.abort()
+      this.dispatchEvent(new ProgressEvent('error'))
+      this.dispatchEvent(new ProgressEvent('loadend'))
+    }
+    const beacon = navigator.sendBeacon
+    if (beacon)
+      navigator.sendBeacon = function (url) {
+        if (blocked(url)) return false
+        return beacon.apply(this, arguments)
+      }
+    const properties = [
+      [navigator, 'hardwareConcurrency', 4],
+      [navigator, 'deviceMemory', 8],
+      [screen, 'colorDepth', 24]
+    ]
+    const originals = properties.map(([obj, key]) => Object.getOwnPropertyDescriptor(obj, key))
+    function apply() {
+      properties.forEach(([obj, key, value], i) => {
+        if (!(key in obj) || originals[i]?.configurable === false) return
+        if (settings.fingerprint)
+          Object.defineProperty(obj, key, { get: () => value, configurable: true })
+        else if (originals[i]) Object.defineProperty(obj, key, originals[i])
+        else delete obj[key]
+      })
+    }
+    function clearCookies() {
+      try {
+        var names = document.cookie
+          .split(';')
+          .map(function (c) {
+            return c.split('=')[0].trim()
+          })
+          .filter(Boolean)
+        if (!names.length) return
+        var host = location.hostname
+        var domains = ['', host, '.' + host]
+        var parts = host.split('.')
+        for (var i = 0; i < parts.length - 1; i++) domains.push('.' + parts.slice(i).join('.'))
+        names.forEach(function (name) {
+          domains.forEach(function (d) {
+            document.cookie =
+              name + '=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/' + (d ? ';domain=' + d : '')
+          })
+        })
+      } catch (e) {
+        console.warn(e)
+      }
+    }
+
+    window.addEventListener('pagehide', () => {
+      if (settings.cookies) clearCookies()
+    })
+    if (settings.fingerprint) apply()
+    return { settings, apply, count: () => count }
+  }
+  const protection =
+    window.__wtaPrivacyProtectionInit || (window.__wtaPrivacyProtectionInit = install())
+  const { settings, apply } = protection
+  hcj.panel.onMessage(({ cmd }) => {
+    if (['tracking', 'fingerprint', 'cookies'].includes(cmd)) {
+      settings[cmd] = !settings[cmd]
+      if (cmd === 'fingerprint') apply()
+      hcj.config.set('privacy', settings)
+    }
+    hcj.panel.send({ lang: hcj.lang, settings, count: protection.count(), host: location.hostname })
+  })
+})()
+</script>
+</head>
+<body>
+<main></main>
+<div id="notice" role="status"></div>
+<script src="../../plugin-ui/panel.js"></script>
+<script>
+connect(
+  {
+    count:
+      '当前页面已拦截|Blocked on this page|حُظر في الصفحة|Bloqueados nesta página|Bloqueados en la página|Bloqués sur cette page|Auf dieser Seite blockiert|На странице заблокировано|このページでブロック|현재 페이지에서 차단',
+    tracking:
+      '阻止追踪请求|Block tracker requests|حظر طلبات التتبع|Bloquear rastreadores|Bloquear rastreadores|Bloquer les traceurs|Tracker blockieren|Блокировать трекеры|追跡をブロック|추적 차단',
+    fingerprint:
+      '减少设备指纹信息|Limit fingerprinting|تقليل البصمة|Limitar identificação|Limitar huella digital|Limiter le pistage par empreinte|Fingerabdruck reduzieren|Ограничить цифровой отпечаток|端末情報を制限|기기 지문 제한',
+    cookies:
+      '离开页面时清除可访问的 Cookie|Clear script-accessible cookies on exit|حذف ملفات تعريف الارتباط المتاحة عند الخروج|Limpar cookies acessíveis ao sair|Borrar cookies accesibles al salir|Effacer les cookies accessibles en quittant|Zugängliche Cookies beim Verlassen löschen|Удалять доступные cookie при выходе|終了時に読み取れる Cookie を削除|종료 시 접근 가능한 쿠키 삭제',
+    scope:
+      '设置适用于所有网站|Applies to all sites|يسري على كل المواقع|Todos os sites|Todos los sitios|Tous les sites|Alle Websites|Все сайты|すべてのサイトに適用|모든 사이트에 적용'
+  },
+  (m) => {
+    const rows = box('group')
+    for (const key of ['tracking', 'fingerprint', 'cookies'])
+      rows.append(
+        toggle(
+          t(key),
+          m.settings[key],
+          () => send(key),
+          key === 'tracking' ? 'Fetch · XHR · Beacon' : ''
+        )
+      )
+    root.replaceChildren(
+      box(
+        'hero',
+        el('b', '', m.host),
+        box(
+          'row',
+          el('span', 'value', m.count),
+          el('span', 'grow', t('count')),
+          btn(t('refresh'), () => send('refresh'), 'icon', 'refresh')
+        )
+      ),
+      heading(t('scope')),
+      rows
+    )
+  }
+)
+</script>
+</body>
+</html>

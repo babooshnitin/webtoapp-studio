@@ -1,0 +1,12 @@
+{
+  "name": "system-dashboard",
+  "version": "1.0.0",
+  "description": "Local Node.js process monitor",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {},
+  "keywords": ["dashboard", "monitor", "nodejs", "zero-dependency"],
+  "author": "WebToApp"
+}

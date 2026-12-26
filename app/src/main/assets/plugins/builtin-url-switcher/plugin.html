@@ -1,0 +1,448 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="../../plugin-ui/panel.css">
+<style>
+.site {
+  border-bottom: 1px solid var(--line);
+  padding: 4px 0;
+  gap: 0;
+}
+.grip {
+  width: 34px;
+  height: 44px;
+  flex: none;
+  cursor: grab;
+  touch-action: none;
+  background: radial-gradient(circle, currentColor 1.3px, transparent 1.4px) center/7px 7px;
+  background-size: 7px 7px;
+  background-clip: content-box;
+  padding: 11px 10px;
+  opacity: 0.58;
+}
+.open {
+  display: block;
+  text-align: start;
+  border: none;
+  background: none;
+  padding: 8px;
+}
+.moving {
+  background: var(--fill);
+  border-radius: 14px;
+}
+.active .open {
+  color: var(--accent);
+}
+.active small:last-child {
+  color: inherit;
+}
+.address {
+  direction: ltr;
+  text-align: start;
+}
+</style>
+<script type="hcj/page">
+;(function () {
+  'use strict'
+
+  function normalize(raw) {
+    const value = String(raw || '').trim()
+    if (!value || /[\u0000-\u001f]/.test(value)) return ''
+    try {
+      const url = new URL(/^https?:\/\//i.test(value) ? value : 'https://' + value)
+      if (
+        url.username ||
+        url.password ||
+        (/^[a-z][\w+.-]*:(?!\d+(?:\/|$))/i.test(value) && !/^https?:\/\//i.test(value))
+      )
+        return ''
+      return url.href
+    } catch (e) {
+      return ''
+    }
+  }
+
+  hcj.panel.onMessage(({ cmd, arg }) => {
+    if (cmd === 'go') {
+      const url = normalize(arg)
+      if (!url) return hcj.panel.send({ notice: 'invalid' })
+      if (url !== location.href) location.assign(url)
+      hcj.panel.close()
+    } else if (cmd === 'askCurrent' || cmd === 'refresh') {
+      hcj.panel.send({
+        lang: hcj.lang,
+        url: location.href,
+        title: document.title,
+        current: cmd === 'askCurrent'
+      })
+    }
+  })
+})()
+</script>
+</head>
+<body>
+<main></main>
+<div id="notice" role="status"></div>
+<script src="../../plugin-ui/panel.js"></script>
+<script>
+function normalize(raw) {
+  const value = String(raw || '').trim()
+  if (!value || /[\u0000-\u001f]/.test(value)) return ''
+  try {
+    const url = new URL(/^https?:\/\//i.test(value) ? value : 'https://' + value)
+    if (
+      url.username ||
+      url.password ||
+      (/^[a-z][\w+.-]*:(?!\d+(?:\/|$))/i.test(value) && !/^https?:\/\//i.test(value))
+    )
+      return ''
+    return url.href
+  } catch (e) {
+    return ''
+  }
+}
+var I18N = {
+  zh: {
+    title: '网址切换',
+    hint: '点一行打开；长按拖动排序。',
+    empty: '还没有保存的网址。添加一个即可在任意页面切换。',
+    namePh: '名称（可选）',
+    urlPh: 'https://…',
+    add: '添加',
+    addCurrent: '添加当前页',
+    invalid: '网址无效',
+    added: '已添加',
+    already: '已经保存过了',
+    current: '当前',
+    tooMany: '最多保存 50 个网址'
+  },
+  en: {
+    title: 'URL Switcher',
+    hint: 'Tap a row to open. Long-press and drag to reorder.',
+    empty: 'No saved URLs yet. Add one to switch pages from any app.',
+    namePh: 'Name (optional)',
+    urlPh: 'https://…',
+    add: 'Add',
+    addCurrent: 'Add this page',
+    invalid: 'Invalid URL',
+    added: 'Added',
+    already: 'Already saved',
+    current: 'Now',
+    tooMany: 'You can save up to 50 URLs'
+  },
+  ar: {
+    title: 'تبديل الروابط',
+    hint: 'انقر لفتح الصف. اضغط مطولاً واسحب لإعادة الترتيب.',
+    empty: 'لا توجد روابط محفوظة. أضف رابطاً للتبديل من أي تطبيق.',
+    namePh: 'الاسم (اختياري)',
+    urlPh: 'https://…',
+    add: 'إضافة',
+    addCurrent: 'إضافة الصفحة الحالية',
+    invalid: 'رابط غير صالح',
+    added: 'تمت الإضافة',
+    already: 'محفوظ مسبقاً',
+    current: 'الحالي',
+    tooMany: 'يمكن حفظ 50 رابطاً كحد أقصى'
+  },
+  pt: {
+    title: 'Alternar URL',
+    hint: 'Toque para abrir. Pressione e arraste para reordenar.',
+    empty: 'Nenhum URL salvo. Adicione um para alternar em qualquer app.',
+    namePh: 'Nome (opcional)',
+    urlPh: 'https://…',
+    add: 'Adicionar',
+    addCurrent: 'Adicionar esta página',
+    invalid: 'URL inválido',
+    added: 'Adicionado',
+    already: 'Já salvo',
+    current: 'Atual',
+    tooMany: 'Pode guardar até 50 URLs'
+  },
+  es: {
+    title: 'Cambiar URL',
+    hint: 'Toca para abrir. Mantén pulsado y arrastra para reordenar.',
+    empty: 'Aún no hay URLs. Añade una para cambiar desde cualquier app.',
+    namePh: 'Nombre (opcional)',
+    urlPh: 'https://…',
+    add: 'Añadir',
+    addCurrent: 'Añadir esta página',
+    invalid: 'URL no válida',
+    added: 'Añadida',
+    already: 'Ya está guardada',
+    current: 'Actual',
+    tooMany: 'Puedes guardar hasta 50 URLs'
+  },
+  fr: {
+    title: 'Changer d’URL',
+    hint: 'Touchez pour ouvrir. Appui long puis glisser pour réordonner.',
+    empty: 'Aucun URL enregistré. Ajoutez-en un pour changer depuis n’importe quelle app.',
+    namePh: 'Nom (facultatif)',
+    urlPh: 'https://…',
+    add: 'Ajouter',
+    addCurrent: 'Ajouter cette page',
+    invalid: 'URL invalide',
+    added: 'Ajouté',
+    already: 'Déjà enregistré',
+    current: 'Actuel',
+    tooMany: '50 URL maximum'
+  },
+  de: {
+    title: 'URL wechseln',
+    hint: 'Tippen zum Öffnen. Lange drücken und ziehen zum Sortieren.',
+    empty: 'Noch keine URLs. Fügen Sie eine hinzu, um in jeder App zu wechseln.',
+    namePh: 'Name (optional)',
+    urlPh: 'https://…',
+    add: 'Hinzufügen',
+    addCurrent: 'Diese Seite hinzufügen',
+    invalid: 'Ungültige URL',
+    added: 'Hinzugefügt',
+    already: 'Bereits gespeichert',
+    current: 'Aktuell',
+    tooMany: 'Höchstens 50 URLs'
+  },
+  ru: {
+    title: 'Смена URL',
+    hint: 'Нажмите, чтобы открыть. Удерживайте и перетащите, чтобы изменить порядок.',
+    empty: 'Нет сохранённых адресов. Добавьте один, чтобы переключаться в любом приложении.',
+    namePh: 'Имя (необязательно)',
+    urlPh: 'https://…',
+    add: 'Добавить',
+    addCurrent: 'Добавить эту страницу',
+    invalid: 'Некорректный URL',
+    added: 'Добавлено',
+    already: 'Уже сохранено',
+    current: 'Сейчас',
+    tooMany: 'Не больше 50 адресов'
+  },
+  ja: {
+    title: 'URL切り替え',
+    hint: 'タップで開く。長押しドラッグで並べ替え。',
+    empty: '保存したURLはありません。追加するとどのアプリからでも切り替えできます。',
+    namePh: '名前（任意）',
+    urlPh: 'https://…',
+    add: '追加',
+    addCurrent: 'このページを追加',
+    invalid: 'URLが無効です',
+    added: '追加しました',
+    already: 'すでに保存済み',
+    current: '表示中',
+    tooMany: '保存できるのは50件まで'
+  },
+  ko: {
+    title: 'URL 전환',
+    hint: '탭하여 열기. 길게 눌러 끌어 순서 변경.',
+    empty: '저장된 URL이 없습니다. 추가하면 어떤 앱에서든 전환할 수 있습니다.',
+    namePh: '이름(선택)',
+    urlPh: 'https://…',
+    add: '추가',
+    addCurrent: '현재 페이지 추가',
+    invalid: '잘못된 URL',
+    added: '추가됨',
+    already: '이미 저장됨',
+    current: '현재',
+    tooMany: '최대 50개까지 저장'
+  }
+}
+
+const LONG_MS = 380
+function sites() {
+  const list = hcjPanel.config.get('sites', [])
+  return Array.isArray(list) ? list : []
+}
+function save(list) {
+  hcjPanel.config.set('sites', list)
+}
+function canon(url) {
+  return normalize(url).replace(/\/$/, '')
+}
+let editId = null,
+  removed = null
+const list = box('stack')
+const filter = field('', 'search'),
+  nameField = field(''),
+  address = field('', 'url')
+let current = ''
+function persistOrder() {
+  const items = new Map(sites().map((item) => [String(item.id), item]))
+  const ordered = Array.from(list.querySelectorAll('.site'), (row) => items.get(row.dataset.id))
+  if (ordered.length === items.size && ordered.every(Boolean)) save(ordered)
+}
+function dragHandle(row) {
+  const grip = el('span', 'grip')
+  let delay,
+    y,
+    active = false
+  grip.onpointerdown = (e) => {
+    if (e.button !== 0 || !e.isPrimary) return
+    y = e.clientY
+    grip.setPointerCapture(e.pointerId)
+    delay = setTimeout(() => {
+      active = true
+      row.classList.add('moving')
+    }, LONG_MS)
+  }
+  grip.onpointermove = (e) => {
+    if (!grip.hasPointerCapture(e.pointerId)) return
+    if (!active && Math.abs(e.clientY - y) < 8) return
+    active = true
+    row.classList.add('moving')
+    const before = Array.from(list.querySelectorAll('.site')).find((other) => {
+      const rect = other.getBoundingClientRect()
+      return other !== row && e.clientY < rect.top + rect.height / 2
+    })
+    const anchor = before || list.querySelector('small.hint')
+    if (row.nextSibling !== anchor) {
+      list.insertBefore(row, anchor)
+      grip.setPointerCapture(e.pointerId)
+    }
+  }
+  grip.onpointercancel = grip.onpointerup = () => {
+    clearTimeout(delay)
+    if (active) persistOrder()
+    active = false
+    row.classList.remove('moving')
+  }
+  return grip
+}
+function form(item) {
+  editId = item?.id || null
+  nameField.value = item?.name || ''
+  address.value = item?.url || ''
+  const submit = btn(
+    t(editId ? 'save' : 'add'),
+    () => add(nameField.value, address.value),
+    'primary',
+    editId ? 'edit' : 'add'
+  )
+  const secondary = editId
+    ? btn(t('cancel'), () => form())
+    : btn(t('addCurrent'), () => send('askCurrent'))
+  root.replaceChildren(box('hero', address, nameField, box('tools', submit, secondary)), filter, list)
+  if (editId) address.focus()
+  address.dir = 'ltr'
+}
+function render() {
+  const needle = filter.value.trim().toLowerCase()
+  const items = sites().filter((item) => (item.name + ' ' + item.url).toLowerCase().includes(needle))
+  list.replaceChildren()
+  if (removed)
+    list.append(
+      btn(
+        t('undo'),
+        () => {
+          const all = sites()
+          if (all.length >= 50) return feedback(t('tooMany'))
+          if (all.some((it) => canon(it.url) === canon(removed.item.url))) return feedback(t('already'))
+          all.splice(removed.index, 0, removed.item)
+          save(all)
+          removed = null
+          render()
+        },
+        'flat'
+      )
+    )
+  filter.hidden = sites().length < 2 && !needle
+  if (!items.length) list.append(el('div', 'empty', t(needle ? 'empty' : 'noSites')))
+  for (const item of items) {
+    const row = box('site row')
+    row.dataset.id = item.id
+    if (items.length > 1 && !needle) row.append(dragHandle(row))
+    const open = btn(item.name || item.url, () => send('go', item.url), 'open grow')
+    open.firstChild.className = 'clip'
+    if (item.name) open.append(el('small', 'clip address', item.url))
+    if (canon(current) && canon(item.url) === canon(current)) {
+      row.classList.add('active')
+      open.append(el('small', '', t('current')))
+    }
+    row.append(
+      open,
+      btn(t('edit'), () => form(item), 'icon', 'edit'),
+      btn(
+        t('remove'),
+        () => {
+          const all = sites()
+          removed = { item, index: all.findIndex((s) => s.id === item.id) }
+          save(all.filter((s) => s.id !== item.id))
+          if (editId === item.id) form()
+          render()
+        },
+        'icon danger',
+        'remove'
+      )
+    )
+    list.append(row)
+  }
+  if (items.length > 1 && !needle) list.append(el('small', 'hint', t('hint')))
+}
+function add(name, raw) {
+  const url = normalize(raw)
+  if (!url) return feedback(t('invalid'))
+  const all = sites()
+  if (all.some((s) => s.id !== editId && canon(s.url) === canon(url))) return feedback(t('already'))
+  if (!editId && all.length >= 50) return feedback(t('tooMany'))
+  const item = { url, name: name.trim(), id: editId || Date.now().toString(36) }
+  if (editId) all[all.findIndex((s) => s.id === editId)] = item
+  else all.push(item)
+  save(all)
+  removed = null
+  filter.value = ''
+  form()
+  render()
+  feedback(t('saved'))
+}
+filter.oninput = render
+address.onkeydown = (e) => {
+  if (e.key === 'Enter' && !e.isComposing) add(nameField.value, address.value)
+}
+const labels = {
+  edit: '编辑|Edit|تعديل|Editar|Editar|Modifier|Bearbeiten|Изменить|編集|편집',
+  save: '保存|Save|حفظ|Salvar|Guardar|Enregistrer|Speichern|Сохранить|保存|저장',
+  saved: '已保存|Saved|تم الحفظ|Salvo|Guardado|Enregistré|Gespeichert|Сохранено|保存しました|저장됨'
+}
+for (const key of [
+  'add',
+  'addCurrent',
+  'hint',
+  'invalid',
+  'already',
+  'tooMany',
+  'namePh',
+  'urlPh',
+  'current',
+  'empty'
+]) {
+  labels[key === 'empty' ? 'noSites' : key] = [
+    'zh',
+    'en',
+    'ar',
+    'pt',
+    'es',
+    'fr',
+    'de',
+    'ru',
+    'ja',
+    'ko'
+  ]
+    .map((lang) => I18N[lang][key])
+    .join('|')
+}
+connect(labels, (m) => {
+  current = m.url
+  if (m.current) return add(m.title, m.url)
+  for (const [node, key] of [
+    [filter, 'search'],
+    [nameField, 'namePh'],
+    [address, 'urlPh']
+  ]) {
+    node.placeholder = t(key)
+    node.setAttribute('aria-label', t(key))
+  }
+  form()
+  render()
+})
+</script>
+</body>
+</html>

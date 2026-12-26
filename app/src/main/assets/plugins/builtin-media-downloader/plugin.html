@@ -1,0 +1,615 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="../../plugin-ui/panel.css">
+<style>
+.tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.tabs button {
+  flex: 1;
+  padding: 8px;
+  font-size: 14px;
+}
+.row > svg {
+  color: var(--accent);
+}
+.group > .row {
+  gap: 4px;
+  min-height: 72px;
+}
+.group {
+  padding-inline-end: 6px;
+}
+.grow {
+  margin-inline-start: 6px;
+}
+</style>
+<script type="hcj/page">
+;(function () {
+  'use strict'
+
+  const host = location.hostname
+  function domain(name) {
+    return host === name || host.endsWith('.' + name)
+  }
+  let mediaList = []
+
+  function isBilibili() {
+    return domain('bilibili.com')
+  }
+  function isDouyin() {
+    return domain('douyin.com')
+  }
+  function isXiaohongshu() {
+    return domain('xiaohongshu.com') || domain('xhslink.com')
+  }
+  function isInstagram() {
+    return domain('instagram.com')
+  }
+  function isFacebook() {
+    return domain('facebook.com') || domain('fb.watch')
+  }
+  function isTikTok() {
+    return domain('tiktok.com')
+  }
+  function isYouTube() {
+    return domain('youtube.com') || domain('youtu.be')
+  }
+
+  function getPlatform() {
+    if (isBilibili()) return 'bilibili'
+    if (isYouTube()) return 'youtube'
+    if (isDouyin()) return 'douyin'
+    if (isXiaohongshu()) return 'xiaohongshu'
+    if (isInstagram()) return 'instagram'
+    if (isFacebook()) return 'facebook'
+    if (isTikTok()) return 'tiktok'
+    return 'generic'
+  }
+
+  const QN = { 127: '8K', 120: '4K', 116: '1080P60', 80: '1080P', 64: '720P', 32: '480P' }
+
+  function getBilibiliInfo() {
+    const p = window.__playinfo__
+    if (!p?.data) return null
+    const d = p.data,
+      r = { video: null, audio: null, quality: '' }
+    if (d.dash) {
+      if (d.dash.video?.length) {
+        const v = d.dash.video.slice().sort((a, b) => (b.bandwidth || 0) - (a.bandwidth || 0))[0]
+        r.video = v.baseUrl || v.base_url
+        r.quality = QN[v.id] || v.id + 'P'
+      }
+      if (d.dash.audio?.length) {
+        r.audio = d.dash.audio
+          .slice()
+          .sort((a, b) => (b.bandwidth || 0) - (a.bandwidth || 0))[0].baseUrl
+      }
+    } else if (d.durl?.length) {
+      r.video = d.durl[0].url
+      r.quality = QN[d.quality] || d.quality + 'P'
+    }
+    return r
+  }
+
+  function findDouyinVideoData(obj, depth = 0) {
+    if (depth > 10 || !obj || typeof obj !== 'object') return null
+    if (obj.video?.play_addr) {
+      const url = obj.video.play_addr.url_list?.[0]
+        ?.replace('playwm', 'play')
+        .replace(/watermark=\d+/, 'watermark=0')
+      return {
+        id: obj.aweme_id || obj.id,
+        desc: obj.desc || '',
+        url,
+        author: obj.author?.nickname || ''
+      }
+    }
+    if (obj.aweme_detail) return findDouyinVideoData(obj.aweme_detail, depth + 1)
+    if (obj.aweme_list?.[0]) return findDouyinVideoData(obj.aweme_list[0], depth + 1)
+    for (const k of Object.keys(obj)) {
+      const r = findDouyinVideoData(obj[k], depth + 1)
+      if (r) return r
+    }
+    return null
+  }
+
+  function getDouyinVideoData() {
+    try {
+      if (window._ROUTER_DATA) {
+        const r = findDouyinVideoData(window._ROUTER_DATA)
+        if (r) return r
+      }
+      if (window.__INITIAL_STATE__) {
+        const r = findDouyinVideoData(window.__INITIAL_STATE__)
+        if (r) return r
+      }
+    } catch (e) {
+      console.warn(e)
+    }
+    return null
+  }
+
+  function detectXiaohongshuMedia() {
+    mediaList = []
+    document.querySelectorAll('img[src*="xhscdn"], img[src*="xiaohongshu"]').forEach((img) => {
+      let src = img.src
+      if (src.includes('avatar') || img.width < 100) return
+      if (!mediaList.find((m) => m.src === src))
+        mediaList.push({ type: 'image', src, i: mediaList.length })
+    })
+    document.querySelectorAll('video').forEach((v) => {
+      const src = v.src || v.querySelector('source')?.src
+      if (src && !mediaList.find((m) => m.src === src))
+        mediaList.push({ type: 'video', src, i: mediaList.length })
+    })
+    return mediaList
+  }
+
+  function getInstagramMedia() {
+    mediaList = []
+    try {
+      var scripts = document.querySelectorAll('script[type="application/json"]')
+      for (var s = 0; s < scripts.length; s++) {
+        var text = scripts[s].textContent
+        if (text && text.includes('video_url')) {
+          var match = text.match(/"video_url"\s*:\s*"([^"]+)"/)
+          if (match) {
+            var url = match[1].replace(/\\u0026/g, '&').replace(/\\\//g, '/')
+            mediaList.push({ type: 'video', src: url, i: 0 })
+          }
+        }
+        if (text && text.includes('display_url') && mediaList.length === 0) {
+          var imgMatch = text.match(/"display_url"\s*:\s*"([^"]+)"/)
+          if (imgMatch) {
+            var imgUrl = imgMatch[1].replace(/\\u0026/g, '&').replace(/\\\//g, '/')
+            mediaList.push({ type: 'image', src: imgUrl, i: 0 })
+          }
+        }
+      }
+    } catch (e) {
+      console.warn(e)
+    }
+    if (mediaList.length === 0) {
+      document.querySelectorAll('video').forEach((v) => {
+        var src = v.src || v.currentSrc
+        if (src && !src.startsWith('blob:')) mediaList.push({ type: 'video', src, i: mediaList.length })
+      })
+    }
+    if (mediaList.length === 0) {
+      var ogVideo = document.querySelector('meta[property="og:video"]')
+      if (ogVideo) mediaList.push({ type: 'video', src: ogVideo.content, i: 0 })
+      var ogImg = document.querySelector('meta[property="og:image"]')
+      if (ogImg && mediaList.length === 0) mediaList.push({ type: 'image', src: ogImg.content, i: 0 })
+    }
+    return mediaList
+  }
+
+  function getFacebookMedia() {
+    mediaList = []
+    try {
+      var ogVideo = document.querySelector('meta[property="og:video"]')
+      if (ogVideo && ogVideo.content) {
+        mediaList.push({ type: 'video', src: ogVideo.content, i: 0 })
+      }
+      var ogVideoSecure = document.querySelector('meta[property="og:video:secure_url"]')
+      if (
+        ogVideoSecure &&
+        ogVideoSecure.content &&
+        !mediaList.find((m) => m.src === ogVideoSecure.content)
+      ) {
+        mediaList.push({ type: 'video', src: ogVideoSecure.content, i: mediaList.length })
+      }
+    } catch (e) {
+      console.warn(e)
+    }
+    if (mediaList.length === 0) {
+      document.querySelectorAll('video').forEach((v) => {
+        var src = v.src || v.currentSrc
+        if (src && !src.startsWith('blob:')) mediaList.push({ type: 'video', src, i: mediaList.length })
+      })
+    }
+    if (mediaList.length === 0) {
+      try {
+        var scripts = document.querySelectorAll('script')
+        for (var i = 0; i < scripts.length; i++) {
+          var text = scripts[i].textContent
+          if (text && text.includes('video_data')) {
+            var matches = text.match(/"playable_url"\s*:\s*"([^"]+)"/g)
+            if (matches) {
+              matches.forEach(function (m) {
+                var url = m.match(/"([^"]+)"$/)[1].replace(/\\\//g, '/')
+                if (
+                  !mediaList.find(function (x) {
+                    return x.src === url
+                  })
+                ) {
+                  mediaList.push({ type: 'video', src: url, i: mediaList.length })
+                }
+              })
+            }
+          }
+        }
+      } catch (e) {
+        console.warn(e)
+      }
+    }
+    return mediaList
+  }
+
+  function getTikTokMedia() {
+    mediaList = []
+    try {
+      var sigi = window.SIGI_STATE || window.__SIGI_STATE__
+      if (sigi) {
+        var video = sigi.ItemModule?.[Object.keys(sigi.ItemModule)[0]]?.video
+        if (video) {
+          var playAddr = video.playAddr || video.play_addr
+          if (playAddr) {
+            var url = Array.isArray(playAddr) ? playAddr[0] : playAddr.url_list?.[0] || playAddr
+            if (url) mediaList.push({ type: 'video', src: url, i: 0, desc: video.desc || '' })
+          }
+        }
+      }
+      if (mediaList.length === 0) {
+        var nextData = window.__NEXT_DATA__
+        if (nextData) {
+          var videoData = nextData.props?.pageProps?.itemInfo?.itemStruct?.video
+          if (videoData) {
+            var addr = videoData.playAddr || videoData.play_addr
+            var url = Array.isArray(addr) ? addr[0] : addr?.url_list?.[0] || addr
+            if (url) mediaList.push({ type: 'video', src: url, i: 0, desc: videoData.desc || '' })
+          }
+        }
+      }
+    } catch (e) {
+      console.warn(e)
+    }
+    if (mediaList.length === 0) {
+      document.querySelectorAll('video').forEach((v) => {
+        var src = v.src || v.currentSrc
+        if (src && !src.startsWith('blob:')) mediaList.push({ type: 'video', src, i: mediaList.length })
+      })
+    }
+    if (mediaList.length === 0) {
+      var ogVideo = document.querySelector('meta[property="og:video"]')
+      if (ogVideo && ogVideo.content) mediaList.push({ type: 'video', src: ogVideo.content, i: 0 })
+    }
+    return mediaList
+  }
+
+  function getYouTubeMedia() {
+    mediaList = []
+    try {
+      var pr = window.ytInitialPlayerResponse
+      if (!pr) {
+        var scripts = document.querySelectorAll('script')
+        for (var i = 0; i < scripts.length; i++) {
+          var text = scripts[i].textContent
+          if (text && text.indexOf('ytInitialPlayerResponse') >= 0) {
+            var match = text.match(/ytInitialPlayerResponse\s*=\s*(\{.+?\});/)
+            if (match) {
+              try {
+                pr = JSON.parse(match[1])
+              } catch (e) {}
+              break
+            }
+          }
+        }
+      }
+      if (!pr) return mediaList
+      var sd = pr.streamingData
+      if (!sd) return mediaList
+
+      function addStream(fmt, type) {
+        if (!fmt || !fmt.url) return
+        var q = ''
+        if (fmt.qualityLabel) q = fmt.qualityLabel
+        else if (fmt.audioQuality) q = fmt.audioQuality.replace('AUDIO_QUALITY_', '').toLowerCase()
+        else if (fmt.bitrate) q = Math.round(fmt.bitrate / 1000) + 'kbps'
+        mediaList.push({
+          type: type,
+          src: fmt.url,
+          q: q,
+          mimeType: fmt.mimeType || '',
+          i: mediaList.length
+        })
+      }
+
+      ;(sd.formats || []).forEach(function (f) {
+        addStream(f, 'video')
+      })
+      var bestVideo = null,
+        bestAudio = null
+      ;(sd.adaptiveFormats || []).forEach(function (f) {
+        var mt = f.mimeType || ''
+        if (mt.indexOf('video') >= 0 && mt.indexOf('mp4') >= 0) {
+          if (!bestVideo || (f.bitrate || 0) > (bestVideo.bitrate || 0)) bestVideo = f
+        } else if (mt.indexOf('audio') >= 0 && mt.indexOf('mp4') >= 0) {
+          if (!bestAudio || (f.bitrate || 0) > (bestAudio.bitrate || 0)) bestAudio = f
+        }
+      })
+      if (bestVideo) addStream(bestVideo, 'video')
+      if (bestAudio) addStream(bestAudio, 'audio')
+    } catch (e) {
+      console.warn(e)
+    }
+    return mediaList
+  }
+
+  let audioUrl = null
+  let audioTitle = ''
+
+  function getTikTokAudio() {
+    audioUrl = null
+    audioTitle = ''
+    try {
+      var sigi = window.SIGI_STATE || window.__SIGI_STATE__
+      if (sigi) {
+        var keys = Object.keys(sigi.ItemModule || {})
+        if (keys.length > 0) {
+          var item = sigi.ItemModule[keys[0]]
+          if (item?.music) {
+            var musicUrl = item.music.playUrl || item.music.play_url
+            if (musicUrl) {
+              audioUrl = musicUrl
+              audioTitle = item.music.title || item.music.author || ''
+            }
+          }
+        }
+      }
+      if (!audioUrl && window.__NEXT_DATA__) {
+        var videoData = window.__NEXT_DATA__.props?.pageProps?.itemInfo?.itemStruct
+        if (videoData?.music) {
+          var url = videoData.music.playUrl || videoData.music.play_url
+          if (url) {
+            audioUrl = url
+            audioTitle = videoData.music.title || videoData.music.authorName || ''
+          }
+        }
+      }
+    } catch (e) {
+      console.warn(e)
+    }
+    return audioUrl
+  }
+
+  function getDouyinAudio() {
+    audioUrl = null
+    audioTitle = ''
+    try {
+      function findMusic(obj, depth) {
+        if (depth > 10 || !obj || typeof obj !== 'object') return null
+        if (obj.music?.play_url?.url_list?.[0])
+          return {
+            url: obj.music.play_url.url_list[0],
+            title: obj.music.title || obj.music.author || ''
+          }
+        if (obj.music?.play_addr?.url_list?.[0])
+          return {
+            url: obj.music.play_addr.url_list[0],
+            title: obj.music.title || obj.music.author || ''
+          }
+        for (var k in obj) {
+          var r = findMusic(obj[k], depth + 1)
+          if (r) return r
+        }
+        return null
+      }
+      var src = null
+      if (window._ROUTER_DATA) src = findMusic(window._ROUTER_DATA, 0)
+      if (!src && window.__INITIAL_STATE__) src = findMusic(window.__INITIAL_STATE__, 0)
+      if (src) {
+        audioUrl = src.url
+        audioTitle = src.title
+      }
+    } catch (e) {
+      console.warn(e)
+    }
+    return audioUrl
+  }
+
+  function getInstagramAudio() {
+    audioUrl = null
+    audioTitle = ''
+    try {
+      var scripts = document.querySelectorAll('script[type="application/json"]')
+      for (var s = 0; s < scripts.length; s++) {
+        var text = scripts[s].textContent
+        if (text && text.includes('audio_url')) {
+          var match = text.match(/"audio_url"\s*:\s*"([^"]+)"/)
+          if (match) {
+            audioUrl = match[1].replace(/\\u0026/g, '&').replace(/\\\//g, '/')
+            return audioUrl
+          }
+        }
+      }
+    } catch (e) {
+      console.warn(e)
+    }
+    return audioUrl
+  }
+
+  let items = []
+  function scan() {
+    mediaList = []
+    const platform = getPlatform()
+    if (isBilibili()) {
+      const data = getBilibiliInfo()
+      if (data?.video) mediaList.push({ type: 'video', src: data.video, q: data.quality })
+      if (data?.audio) mediaList.push({ type: 'audio', src: data.audio })
+    } else if (isDouyin()) {
+      const data = getDouyinVideoData()
+      if (data?.url) mediaList.push({ type: 'video', src: data.url, desc: data.desc })
+      getDouyinAudio()
+    } else if (isInstagram()) {
+      getInstagramMedia()
+      getInstagramAudio()
+    } else if (isTikTok()) {
+      getTikTokMedia()
+      getTikTokAudio()
+    } else if (isFacebook()) getFacebookMedia()
+    else if (isXiaohongshu()) detectXiaohongshuMedia()
+    else if (isYouTube()) getYouTubeMedia()
+    if (audioUrl) mediaList.push({ src: audioUrl, type: 'audio', desc: audioTitle })
+    const seen = new Set()
+    items = []
+    function add(item) {
+      if (!item.src || items.length >= 300) return
+      let url
+      try {
+        url = new URL(item.src, document.baseURI)
+      } catch (e) {
+        return
+      }
+      if (!['http:', 'https:', 'blob:'].includes(url.protocol) || seen.has(url.href)) return
+      seen.add(url.href)
+      const stream = url.protocol === 'blob:' || /\.(m3u8|mpd)$/i.test(url.pathname)
+      const suffix = url.pathname.match(
+        /\.(mp4|m4s|webm|mov|mp3|m4a|aac|ogg|opus|wav|png|webp|gif|avif|jpe?g)$/i
+      )
+      const ext = suffix
+        ? suffix[1].toLowerCase()
+        : item.type === 'audio'
+        ? item.mimeType?.includes('mp4') || isBilibili()
+          ? 'm4a'
+          : 'mp3'
+        : item.type === 'video'
+        ? 'mp4'
+        : 'jpg'
+      const index = items.length
+      const name = String(item.desc || url.pathname.split('/').pop() || url.host).slice(0, 90)
+      const info = [url.host, item.q, stream ? '' : ext.toUpperCase()].filter(Boolean).join(' · ')
+      items.push({ src: url.href, type: item.type, index, ext, name, info, stream })
+    }
+    mediaList.forEach(add)
+    for (const node of document.querySelectorAll('video,audio,video source,audio source,img')) {
+      if (items.length >= 300) break
+      const parent = node.tagName === 'SOURCE' ? node.parentElement : node
+      const image = parent.tagName === 'IMG'
+      const width = image ? parent.naturalWidth : parent.videoWidth
+      const height = image ? parent.naturalHeight : parent.videoHeight
+      if (image && width && width < 48 && height < 48) continue
+      add({
+        src: node.currentSrc || node.src,
+        type: image ? 'image' : parent.tagName.toLowerCase(),
+        q: width && height ? width + ' × ' + height : '',
+        desc: node.alt || node.title
+      })
+    }
+    hcj.panel.send({
+      lang: hcj.lang,
+      host,
+      platform,
+      items: items.map(({ type, index, name, info, stream }) => ({ type, index, name, info, stream })),
+      canDownload: !!window.NativeBridge?.downloadWithHeaders || !!window.NativeBridge?.downloadVideo
+    })
+  }
+  function download(item) {
+    if (!item || item.stream) return
+    const file = getPlatform() + '_' + item.type + '_' + Date.now() + '_' + item.index + '.' + item.ext
+    const headers = isBilibili() ? { Referer: 'https://www.bilibili.com' } : {}
+    if (window.NativeBridge?.downloadWithHeaders)
+      NativeBridge.downloadWithHeaders(item.src, file, JSON.stringify(headers))
+    else if (item.type === 'audio' && window.NativeBridge?.downloadAudio)
+      NativeBridge.downloadAudio(item.src, file)
+    else if (window.NativeBridge?.downloadVideo) NativeBridge.downloadVideo(item.src, file)
+    else hcj.panel.send({ notice: 'failed' })
+  }
+  hcj.panel.onMessage(({ cmd, arg }) => {
+    if (cmd === 'refresh') scan()
+    if (cmd === 'copy') hcj.panel.send({ copyValue: items[arg]?.src || '' })
+    if (cmd === 'download') download(items[arg])
+    if (cmd === 'batch' && isXiaohongshu())
+      items
+        .filter((item) => item.type === arg && !item.stream)
+        .forEach((item, i) => setTimeout(() => download(item), i * 400))
+  })
+  hcj.on('navigate', () => {
+    items = []
+    mediaList = []
+    audioUrl = null
+  })
+})()
+</script>
+</head>
+<body>
+<main></main>
+<div id="notice" role="status"></div>
+<script src="../../plugin-ui/panel.js"></script>
+<script>
+let active = ''
+connect(
+  {
+    none: '未检测到媒体|No media found|لا توجد وسائط|Nenhuma mídia|Sin contenido multimedia|Aucun média|Keine Medien|Нет медиа|メディアなし|미디어 없음',
+    stream:
+      '流媒体，无法直接下载|Stream, no direct download|بث بلا تنزيل مباشر|Transmissão sem download direto|Sin descarga directa|Flux sans téléchargement direct|Kein direkter Download|Поток без прямой загрузки|ストリームの直接保存不可|스트림 직접 다운로드 불가',
+    download:
+      '下载|Download|تنزيل|Baixar|Descargar|Télécharger|Herunterladen|Скачать|ダウンロード|다운로드',
+    all: '下载全部|Download all|تنزيل الكل|Baixar tudo|Descargar todo|Tout télécharger|Alle laden|Скачать все|すべて保存|모두 다운로드',
+    separate:
+      '音视频可能需要合并|Audio and video may need merging|قد يلزم دمج الصوت والفيديو|Pode ser necessário unir áudio e vídeo|Puede ser necesario unir audio y vídeo|Fusion audio et vidéo parfois nécessaire|Ton und Video ggf. zusammenführen|Может потребоваться объединение дорожек|音声と動画の結合が必要な場合があります|오디오와 동영상 병합이 필요할 수 있습니다'
+  },
+  (m) => {
+    const tabs = box('tabs'),
+      results = box('stack')
+    root.replaceChildren(
+      box(
+        'row',
+        el('b', 'grow clip', m.host),
+        btn(t('refresh'), () => send('refresh'), 'flat', 'refresh')
+      )
+    )
+    if (!m.items.length) {
+      root.append(box('empty', icon('video'), el('span', '', t('none'))))
+      return
+    }
+    const types = ['video', 'audio', 'image'].filter((type) =>
+      m.items.some((item) => item.type === type)
+    )
+    if (!types.includes(active)) active = types[0]
+    root.append(tabs, results)
+    function render() {
+      tabs.replaceChildren()
+      for (const type of types) {
+        const count = m.items.filter((item) => item.type === type).length
+        const tab = btn(t(type) + ' ' + count, () => {
+          active = type
+          render()
+        })
+        tab.setAttribute('aria-pressed', type === active)
+        tabs.append(tab)
+      }
+      const items = m.items.filter((item) => item.type === active)
+      results.replaceChildren()
+      if (['bilibili', 'youtube'].includes(m.platform) && active !== 'image')
+        results.append(el('small', '', t('separate')))
+      if (m.platform === 'xiaohongshu' && items.length > 1 && m.canDownload)
+        results.append(btn(t('all'), () => send('batch', active), 'flat', 'download'))
+      const rows = box('group')
+      results.append(rows)
+      for (const item of items) {
+        const label = box('grow', el('strong', 'clip', item.name), el('small', '', item.info))
+        const row = box(
+          'row',
+          icon(active),
+          label,
+          btn(t('copy'), () => requestCopy('copy', item.index), 'icon', 'copy')
+        )
+        if (item.stream) label.append(el('small', '', t('stream')))
+        else if (m.canDownload)
+          row.append(btn(t('download'), () => send('download', item.index), 'icon', 'download'))
+        rows.append(row)
+      }
+    }
+    render()
+  }
+)
+</script>
+</body>
+</html>
